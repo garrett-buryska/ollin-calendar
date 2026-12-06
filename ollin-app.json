@@ -1,0 +1,11 @@
+{
+  "slug": "calendar",
+  "name": "Ollin Calendar",
+  "description": "Household and personal event calendar with recurring schedules.",
+  "version": "0.1.0",
+  "image": "ghcr.io/garrett-buryska/ollin-calendar:latest",
+  "port": 8080,
+  "healthcheck": "/healthz",
+  "database": "postgres",
+  "auth_mode": "headers"
+}
