@@ -1,11 +1,35 @@
 import { useEffect, useState } from "react";
 import { CalendarMember, CalendarView } from "./components/CalendarView";
 
+export function resolveCoreOrigin(loc: Pick<Location, "protocol" | "hostname" | "port">): string {
+  const host = loc.hostname.trim();
+  if (!host || !host.includes(".") || /^\d{1,3}(\.\d{1,3}){3}$/.test(host)) {
+    return "";
+  }
+  const rest = host.slice(host.indexOf(".") + 1);
+  if (!rest) {
+    return "";
+  }
+  const port = loc.port ? `:${loc.port}` : "";
+  return `${loc.protocol}//ollin.${rest}${port}`;
+}
+
 export function App() {
   const [me, setMe] = useState<CalendarMember | null>(null);
   const [householdCount, setHouseholdCount] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const coreOrigin = typeof window !== "undefined" ? resolveCoreOrigin(window.location) : "";
+
+  useEffect(() => {
+    if (!coreOrigin) return;
+    if (document.querySelector('script[data-ollin-launcher="true"]')) return;
+    const script = document.createElement("script");
+    script.src = `${coreOrigin}/launcher.js`;
+    script.defer = true;
+    script.dataset.ollinLauncher = "true";
+    document.head.appendChild(script);
+  }, [coreOrigin]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -80,6 +104,7 @@ export function App() {
             <span className="text-xs px-2 py-0.5 rounded bg-stone-100 text-stone-600 capitalize">
               {me.role}
             </span>
+            <ollin-app-launcher theme="light" core-url={coreOrigin || undefined} />
           </div>
         </div>
       </header>

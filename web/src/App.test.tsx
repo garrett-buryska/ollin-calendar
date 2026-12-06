@@ -1,7 +1,7 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import App from "./App";
+import App, { resolveCoreOrigin } from "./App";
 
 const alice = { id: "11111111-1111-1111-1111-111111111111", username: "alice", role: "member" as const };
 const bob = { id: "22222222-2222-2222-2222-222222222222", username: "bob", role: "member" as const };
@@ -9,6 +9,7 @@ const bob = { id: "22222222-2222-2222-2222-222222222222", username: "bob", role:
 describe("Ollin Calendar App", () => {
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
   it("loads member identity, renders calendar views, creates an event, and supports sharing", async () => {
@@ -96,5 +97,57 @@ describe("Ollin Calendar App", () => {
     expect(sent.title).toBe("Trash Pickup");
     expect(sent.visibility).toBe("household_edit");
     expect(sent.recurrence).toBe("weekly");
+  });
+
+  it("derives Ollin Core origin and renders <ollin-app-launcher> in the header", async () => {
+    expect(
+      resolveCoreOrigin({ protocol: "https:", hostname: "calendar.example.com", port: "" }),
+    ).toBe("https://ollin.example.com");
+    expect(
+      resolveCoreOrigin({ protocol: "http:", hostname: "calendar.localhost", port: "8080" }),
+    ).toBe("http://ollin.localhost:8080");
+    expect(
+      resolveCoreOrigin({ protocol: "http:", hostname: "localhost", port: "5173" }),
+    ).toBe("");
+    expect(
+      resolveCoreOrigin({ protocol: "http:", hostname: "127.0.0.1", port: "8080" }),
+    ).toBe("");
+
+    vi.stubGlobal("location", {
+      ...window.location,
+      protocol: "https:",
+      hostname: "calendar.example.com",
+      port: "",
+      origin: "https://calendar.example.com",
+    });
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url === "/api/me") {
+          return new Response(JSON.stringify({ member: alice }), { status: 200 });
+        }
+        if (url === "/api/members") {
+          return new Response(JSON.stringify({ members: [alice] }), { status: 200 });
+        }
+        if (url.startsWith("/api/events")) {
+          return new Response(JSON.stringify({ events: [] }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ error: "not found" }), { status: 404 });
+      }),
+    );
+
+    render(<App />);
+
+    await waitFor(() => {
+      const launcher = document.querySelector("header ollin-app-launcher");
+      expect(launcher).not.toBeNull();
+      expect(launcher?.getAttribute("theme")).toBe("light");
+      expect(launcher?.getAttribute("core-url")).toBe("https://ollin.example.com");
+    });
+
+    const script = document.head.querySelector('script[src="https://ollin.example.com/launcher.js"]');
+    expect(script).not.toBeNull();
   });
 });
