@@ -14,6 +14,7 @@ import (
 	"github.com/garrett-buryska/ollin-calendar/internal/auth"
 	"github.com/garrett-buryska/ollin-calendar/internal/core"
 	"github.com/garrett-buryska/ollin-calendar/internal/httpx"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -329,6 +330,23 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusCreated, map[string]any{"event": ev})
 }
 
+func (h *Handler) loadEventByID(w http.ResponseWriter, r *http.Request, id string) (Event, bool) {
+	if _, err := uuid.Parse(id); err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "invalid event id")
+		return Event{}, false
+	}
+	ev, err := scanEvent(h.pool.QueryRow(r.Context(), `SELECT `+eventSelectColumns+` FROM events WHERE id = $1`, id))
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			httpx.WriteError(w, http.StatusNotFound, "event not found")
+			return Event{}, false
+		}
+		httpx.WriteError(w, http.StatusInternalServerError, "database error")
+		return Event{}, false
+	}
+	return ev, true
+}
+
 // Get handles GET /api/events/{id}.
 func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
 	member, ok := auth.RequireAuthenticated(w, r)
@@ -336,18 +354,15 @@ func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	id := r.PathValue("id")
-	ev, err := scanEvent(h.pool.QueryRow(r.Context(), `SELECT `+eventSelectColumns+` FROM events WHERE id = $1`, id))
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			httpx.WriteError(w, http.StatusNotFound, "event not found")
-			return
-		}
-		httpx.WriteError(w, http.StatusInternalServerError, "database error")
+	ev, ok := h.loadEventByID(w, r, r.PathValue("id"))
+	if !ok {
 		return
 	}
 
 	if ev.OwnerID != member.ID && ev.Visibility == VisibilityPrivate {
+		h.emitAudit(r.Context(), member, "event.access_denied", ev.ID, ev.Title, ev.Visibility, map[string]any{
+			"operation": "get",
+		})
 		httpx.WriteError(w, http.StatusForbidden, "forbidden")
 		return
 	}
@@ -364,17 +379,15 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 
 	id := r.PathValue("id")
-	existing, err := scanEvent(h.pool.QueryRow(r.Context(), `SELECT `+eventSelectColumns+` FROM events WHERE id = $1`, id))
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			httpx.WriteError(w, http.StatusNotFound, "event not found")
-			return
-		}
-		httpx.WriteError(w, http.StatusInternalServerError, "database error")
+	existing, ok := h.loadEventByID(w, r, id)
+	if !ok {
 		return
 	}
 
 	if existing.OwnerID != member.ID && existing.Visibility != VisibilityHouseholdEdit {
+		h.emitAudit(r.Context(), member, "event.access_denied", existing.ID, existing.Title, existing.Visibility, map[string]any{
+			"operation": "update",
+		})
 		httpx.WriteError(w, http.StatusForbidden, "forbidden")
 		return
 	}
@@ -385,6 +398,9 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if existing.OwnerID != member.ID && req.Visibility != existing.Visibility {
+		h.emitAudit(r.Context(), member, "event.access_denied", existing.ID, existing.Title, existing.Visibility, map[string]any{
+			"operation": "change_visibility",
+		})
 		httpx.WriteError(w, http.StatusForbidden, "only the owner can change visibility")
 		return
 	}
@@ -434,17 +450,15 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 	}
 
 	id := r.PathValue("id")
-	existing, err := scanEvent(h.pool.QueryRow(r.Context(), `SELECT `+eventSelectColumns+` FROM events WHERE id = $1`, id))
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			httpx.WriteError(w, http.StatusNotFound, "event not found")
-			return
-		}
-		httpx.WriteError(w, http.StatusInternalServerError, "database error")
+	existing, ok := h.loadEventByID(w, r, id)
+	if !ok {
 		return
 	}
 
 	if existing.OwnerID != member.ID {
+		h.emitAudit(r.Context(), member, "event.access_denied", existing.ID, existing.Title, existing.Visibility, map[string]any{
+			"operation": "delete",
+		})
 		httpx.WriteError(w, http.StatusForbidden, "only the owner can delete an event")
 		return
 	}

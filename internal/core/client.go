@@ -58,28 +58,11 @@ func (c *Client) ListMembers(ctx context.Context) ([]Member, error) {
 		return nil, fmt.Errorf("ollin core client not configured")
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/api/internal/members", nil)
-	if err != nil {
-		return nil, fmt.Errorf("build members request: %w", err)
-	}
-	req.Header.Set("Authorization", "Bearer "+c.token)
-
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("fetch members: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode >= 400 {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
-		return nil, fmt.Errorf("fetch members: status %d", resp.StatusCode)
-	}
-
 	var payload struct {
 		Members []Member `json:"members"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&payload); err != nil {
-		return nil, fmt.Errorf("decode members: %w", err)
+	if err := c.doJSONRequest(ctx, http.MethodGet, "/api/internal/members", nil, &payload); err != nil {
+		return nil, fmt.Errorf("fetch members: %w", err)
 	}
 	if payload.Members == nil {
 		payload.Members = []Member{}
@@ -108,28 +91,45 @@ func (c *Client) RecordAudit(ctx context.Context, input AuditInput) error {
 	if !c.Enabled() {
 		return nil
 	}
+	if err := c.doJSONRequest(ctx, http.MethodPost, "/api/internal/audit", input, nil); err != nil {
+		return fmt.Errorf("post audit entry: %w", err)
+	}
+	return nil
+}
 
-	body, err := json.Marshal(input)
-	if err != nil {
-		return fmt.Errorf("marshal audit entry: %w", err)
+func (c *Client) doJSONRequest(ctx context.Context, method, path string, reqBody any, out any) error {
+	var bodyReader io.Reader
+	if reqBody != nil {
+		body, err := json.Marshal(reqBody)
+		if err != nil {
+			return fmt.Errorf("marshal request: %w", err)
+		}
+		bodyReader = bytes.NewReader(body)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/api/internal/audit", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, bodyReader)
 	if err != nil {
-		return fmt.Errorf("build audit request: %w", err)
+		return fmt.Errorf("build request: %w", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
-	req.Header.Set("Content-Type", "application/json")
+	if reqBody != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return fmt.Errorf("post audit entry: %w", err)
+		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode >= 400 {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
-		return fmt.Errorf("post audit entry: status %d", resp.StatusCode)
+		return fmt.Errorf("status %d", resp.StatusCode)
+	}
+	if out != nil {
+		if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(out); err != nil {
+			return fmt.Errorf("decode response: %w", err)
+		}
 	}
 	return nil
 }

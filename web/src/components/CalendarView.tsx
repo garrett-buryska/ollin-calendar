@@ -83,6 +83,10 @@ function toLocalDateInput(d: Date): string {
   return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
 }
 
+function toUTCDateInput(d: Date): string {
+  return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}`;
+}
+
 function toLocalDateTimeInput(d: Date): string {
   return `${toLocalDateInput(d)}T${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 }
@@ -95,6 +99,10 @@ function startOfDay(d: Date): Date {
   return new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, 0, 0, 0);
 }
 
+function endOfDay(d: Date): Date {
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate(), 23, 59, 59, 999);
+}
+
 function addDays(d: Date, days: number): Date {
   const next = new Date(d);
   next.setDate(next.getDate() + days);
@@ -104,23 +112,27 @@ function addDays(d: Date, days: number): Date {
 function getVisibleRange(anchor: Date, mode: CalendarMode): { start: Date; end: Date; days: Date[] } {
   if (mode === "day") {
     const start = startOfDay(anchor);
-    const end = new Date(start.getFullYear(), start.getMonth(), start.getDate(), 23, 59, 59, 999);
-    return { start, end, days: [start] };
+    return { start, end: endOfDay(start), days: [start] };
   }
   if (mode === "week") {
     const base = startOfDay(anchor);
     const start = addDays(base, -base.getDay());
     const days = Array.from({ length: 7 }, (_, i) => addDays(start, i));
-    const endDay = days[6];
-    const end = new Date(endDay.getFullYear(), endDay.getMonth(), endDay.getDate(), 23, 59, 59, 999);
-    return { start, end, days };
+    return { start, end: endOfDay(days[6]), days };
   }
   const firstOfMonth = new Date(anchor.getFullYear(), anchor.getMonth(), 1);
   const start = addDays(firstOfMonth, -firstOfMonth.getDay());
   const days = Array.from({ length: 42 }, (_, i) => addDays(start, i));
-  const endDay = days[41];
-  const end = new Date(endDay.getFullYear(), endDay.getMonth(), endDay.getDate(), 23, 59, 59, 999);
-  return { start, end, days };
+  return { start, end: endOfDay(days[41]), days };
+}
+
+async function fetchJSON<T>(url: string, init?: RequestInit, fallbackError = "Request failed"): Promise<T> {
+  const res = await fetch(url, { credentials: "same-origin", ...init });
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(body.error ?? fallbackError);
+  }
+  return (await res.json()) as T;
 }
 
 function formatEventTime(ev: CalendarEvent): string {
@@ -159,15 +171,11 @@ export function CalendarView({ currentMember, initialDate }: CalendarViewProps) 
         start: range.start.toISOString(),
         end: range.end.toISOString(),
       });
-      const res = await fetch(`/api/events?${params.toString()}`, {
-        credentials: "same-origin",
-        signal,
-      });
-      if (!res.ok) {
-        const body = (await res.json().catch(() => ({}))) as { error?: string };
-        throw new Error(body.error ?? "Failed to load events");
-      }
-      const data = (await res.json()) as { events: CalendarEvent[] };
+      const data = await fetchJSON<{ events: CalendarEvent[] }>(
+        `/api/events?${params.toString()}`,
+        { signal },
+        "Failed to load events",
+      );
       setEvents(data.events ?? []);
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") return;
@@ -186,10 +194,26 @@ export function CalendarView({ currentMember, initialDate }: CalendarViewProps) 
   const eventsByDay = useMemo(() => {
     const map = new Map<string, CalendarEvent[]>();
     for (const ev of events) {
-      const key = dateKey(new Date(ev.start_at));
-      const existing = map.get(key) ?? [];
-      existing.push(ev);
-      map.set(key, existing);
+      if (ev.all_day) {
+        const startKey = toUTCDateInput(new Date(ev.start_at));
+        const endKey = toUTCDateInput(new Date(ev.end_at));
+        const [sy, sm, sd] = startKey.split("-").map(Number);
+        const [ey, em, ed] = endKey.split("-").map(Number);
+        let cursor = new Date(sy, sm - 1, sd);
+        const last = new Date(ey, em - 1, ed);
+        for (let guard = 0; cursor <= last && guard < 366; guard++) {
+          const key = dateKey(cursor);
+          const existing = map.get(key) ?? [];
+          existing.push(ev);
+          map.set(key, existing);
+          cursor = addDays(cursor, 1);
+        }
+      } else {
+        const key = dateKey(new Date(ev.start_at));
+        const existing = map.get(key) ?? [];
+        existing.push(ev);
+        map.set(key, existing);
+      }
     }
     return map;
   }, [events]);
@@ -218,8 +242,8 @@ export function CalendarView({ currentMember, initialDate }: CalendarViewProps) 
     setTitle(ev.title);
     setDescription(ev.description);
     setAllDay(ev.all_day);
-    setStartValue(ev.all_day ? toLocalDateInput(s) : toLocalDateTimeInput(s));
-    setEndValue(ev.all_day ? toLocalDateInput(e) : toLocalDateTimeInput(e));
+    setStartValue(ev.all_day ? toUTCDateInput(s) : toLocalDateTimeInput(s));
+    setEndValue(ev.all_day ? toUTCDateInput(e) : toLocalDateTimeInput(e));
     setTimezone(ev.timezone || getLocalTimezone());
     setVisibility(ev.visibility);
     setRecurrence(ev.recurrence ?? "none");
@@ -266,16 +290,15 @@ export function CalendarView({ currentMember, initialDate }: CalendarViewProps) 
 
       const url = editingEvent ? `/api/events/${editingEvent.id}` : "/api/events";
       const method = editingEvent ? "PUT" : "POST";
-      const res = await fetch(url, {
-        method,
-        credentials: "same-origin",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-      if (!res.ok) {
-        const body = (await res.json().catch(() => ({}))) as { error?: string };
-        throw new Error(body.error ?? "Failed to save event");
-      }
+      await fetchJSON(
+        url,
+        {
+          method,
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        },
+        "Failed to save event",
+      );
 
       setModalOpen(false);
       await loadEvents();
@@ -291,14 +314,7 @@ export function CalendarView({ currentMember, initialDate }: CalendarViewProps) 
     setFormError(null);
     setSaving(true);
     try {
-      const res = await fetch(`/api/events/${editingEvent.id}`, {
-        method: "DELETE",
-        credentials: "same-origin",
-      });
-      if (!res.ok) {
-        const body = (await res.json().catch(() => ({}))) as { error?: string };
-        throw new Error(body.error ?? "Failed to delete event");
-      }
+      await fetchJSON(`/api/events/${editingEvent.id}`, { method: "DELETE" }, "Failed to delete event");
       setModalOpen(false);
       await loadEvents();
     } catch (err) {

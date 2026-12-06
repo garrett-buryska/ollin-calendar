@@ -234,10 +234,18 @@ func TestEventsCRUDVisibilityAndAudit(t *testing.T) {
 		t.Fatalf("expected 0 audits for private event creation, got %d", len(fc.auditList()))
 	}
 
-	// Bob cannot view or list Alice's private event.
+	// Invalid UUID returns 400 rather than 500.
+	if rec := doRequest(t, h, http.MethodGet, "/api/events/not-a-uuid", nil, memberHeaders(bobID, "bob", "member")); rec.Code != http.StatusBadRequest {
+		t.Fatalf("GET /api/events/not-a-uuid status = %d, want 400", rec.Code)
+	}
+
+	// Bob cannot view or list Alice's private event, and the denial is audited.
 	bobGet := doRequest(t, h, http.MethodGet, "/api/events/"+created.Event.ID, nil, memberHeaders(bobID, "bob", "member"))
 	if bobGet.Code != http.StatusForbidden {
 		t.Fatalf("Bob GET private event status = %d, want 403", bobGet.Code)
+	}
+	if audits := fc.auditList(); len(audits) != 1 || audits[0].Action != "event.access_denied" {
+		t.Fatalf("expected event.access_denied audit, got %+v", audits)
 	}
 	bobList := doRequest(t, h, http.MethodGet, "/api/events?start=2026-06-01T00:00:00Z&end=2026-06-30T23:59:59Z", nil, memberHeaders(bobID, "bob", "member"))
 	if bobList.Code != http.StatusOK {
@@ -264,7 +272,7 @@ func TestEventsCRUDVisibilityAndAudit(t *testing.T) {
 		t.Fatalf("Alice share event status = %d, want 200: %s", shareRec.Code, shareRec.Body.String())
 	}
 	audits := fc.auditList()
-	if len(audits) != 1 || audits[0].Category != "event" || audits[0].Action != "event.visibility_changed" || audits[0].Visibility != "household_view" {
+	if len(audits) != 2 || audits[1].Category != "event" || audits[1].Action != "event.visibility_changed" || audits[1].Visibility != "household_view" {
 		t.Fatalf("unexpected audits after share: %+v", audits)
 	}
 
