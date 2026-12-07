@@ -446,10 +446,9 @@ func writeVEvent(b *strings.Builder, uid string, dtstamp time.Time, ev Event, ex
 	}
 
 	if ev.AllDay {
-		startUTC := ev.StartAt.UTC()
+		startDate := utcDateStart(ev.StartAt)
 		endUTC := ev.EndAt.UTC()
-		endDate := time.Date(endUTC.Year(), endUTC.Month(), endUTC.Day(), 0, 0, 0, 0, time.UTC)
-		startDate := time.Date(startUTC.Year(), startUTC.Month(), startUTC.Day(), 0, 0, 0, 0, time.UTC)
+		endDate := utcDateStart(endUTC)
 		// Ollin stores all-day end_at as 23:59:59Z on the last inclusive day; RFC 5545 DTEND is exclusive.
 		if !(endUTC.Hour() == 0 && endUTC.Minute() == 0 && endUTC.Second() == 0 && endDate.After(startDate)) {
 			endDate = endDate.AddDate(0, 0, 1)
@@ -635,18 +634,17 @@ func parseICS(raw string) ([]parsedVEvent, error) {
 					if cur.HasDuration && cur.Duration > 0 {
 						cur.EndAt = cur.StartAt.Add(cur.Duration)
 					} else if cur.AllDay {
-						cur.EndAt = time.Date(cur.StartAt.Year(), cur.StartAt.Month(), cur.StartAt.Day(), 23, 59, 59, 0, time.UTC)
+						cur.EndAt = utcDateEnd(cur.StartAt)
 					} else {
 						cur.EndAt = cur.StartAt.Add(time.Hour)
 					}
 				} else if cur.AllDay {
-					endDate := time.Date(cur.EndAt.Year(), cur.EndAt.Month(), cur.EndAt.Day(), 0, 0, 0, 0, time.UTC)
-					startDate := time.Date(cur.StartAt.Year(), cur.StartAt.Month(), cur.StartAt.Day(), 0, 0, 0, 0, time.UTC)
+					endDate := utcDateStart(cur.EndAt)
+					startDate := utcDateStart(cur.StartAt)
 					if endDate.After(startDate) {
-						lastInclusive := endDate.AddDate(0, 0, -1)
-						cur.EndAt = time.Date(lastInclusive.Year(), lastInclusive.Month(), lastInclusive.Day(), 23, 59, 59, 0, time.UTC)
+						cur.EndAt = utcDateEnd(endDate.AddDate(0, 0, -1))
 					} else {
-						cur.EndAt = time.Date(startDate.Year(), startDate.Month(), startDate.Day(), 23, 59, 59, 0, time.UTC)
+						cur.EndAt = utcDateEnd(startDate)
 					}
 				}
 				events = append(events, cur)
@@ -688,34 +686,34 @@ func parseICS(raw string) ([]parsedVEvent, error) {
 				cur.HasDuration = true
 			}
 		case "DTSTART":
-			t, allDay, tz, err := parseICSDateValue(val, params)
+			parsed, err := parseICSDateValue(val, params)
 			if err != nil {
 				return nil, fmt.Errorf("invalid DTSTART %q: %w", val, err)
 			}
-			cur.StartAt = t
-			cur.AllDay = allDay
-			if tz != "" {
-				cur.Timezone = tz
+			cur.StartAt = parsed.Time
+			cur.AllDay = parsed.AllDay
+			if parsed.Timezone != "" {
+				cur.Timezone = parsed.Timezone
 			}
 		case "DTEND":
-			t, _, _, err := parseICSDateValue(val, params)
+			parsed, err := parseICSDateValue(val, params)
 			if err != nil {
 				return nil, fmt.Errorf("invalid DTEND %q: %w", val, err)
 			}
-			cur.EndAt = t
+			cur.EndAt = parsed.Time
 			cur.HasEnd = true
 		case "RECURRENCE-ID":
-			t, allDay, tz, err := parseICSDateValue(val, params)
+			parsed, err := parseICSDateValue(val, params)
 			if err != nil {
 				return nil, fmt.Errorf("invalid RECURRENCE-ID %q: %w", val, err)
 			}
-			u := t.UTC()
+			u := parsed.Time.UTC()
 			cur.RecurrenceID = &u
-			if allDay {
+			if parsed.AllDay {
 				cur.AllDay = true
 			}
-			if tz != "" && cur.Timezone == "UTC" {
-				cur.Timezone = tz
+			if parsed.Timezone != "" && cur.Timezone == "UTC" {
+				cur.Timezone = parsed.Timezone
 			}
 		case "EXDATE":
 			for _, part := range strings.Split(val, ",") {
@@ -723,11 +721,11 @@ func parseICS(raw string) ([]parsedVEvent, error) {
 				if part == "" {
 					continue
 				}
-				t, _, _, err := parseICSDateValue(part, params)
+				parsed, err := parseICSDateValue(part, params)
 				if err != nil {
 					return nil, fmt.Errorf("invalid EXDATE %q: %w", part, err)
 				}
-				cur.ExDates = append(cur.ExDates, t.UTC())
+				cur.ExDates = append(cur.ExDates, parsed.Time.UTC())
 			}
 		}
 	}
@@ -782,22 +780,38 @@ func splitICSProperty(line string) (string, map[string]string, string, bool) {
 	return name, params, val, true
 }
 
-func parseICSDateValue(val string, params map[string]string) (time.Time, bool, string, error) {
+type parsedICSDate struct {
+	Time     time.Time
+	AllDay   bool
+	Timezone string
+}
+
+func utcDateStart(t time.Time) time.Time {
+	u := t.UTC()
+	return time.Date(u.Year(), u.Month(), u.Day(), 0, 0, 0, 0, time.UTC)
+}
+
+func utcDateEnd(t time.Time) time.Time {
+	u := t.UTC()
+	return time.Date(u.Year(), u.Month(), u.Day(), 23, 59, 59, 0, time.UTC)
+}
+
+func parseICSDateValue(val string, params map[string]string) (parsedICSDate, error) {
 	v := strings.TrimSpace(val)
 	if strings.EqualFold(params["VALUE"], "DATE") || len(v) == 8 {
 		t, err := time.ParseInLocation("20060102", v, time.UTC)
 		if err != nil {
-			return time.Time{}, false, "", err
+			return parsedICSDate{}, err
 		}
-		return t.UTC(), true, "UTC", nil
+		return parsedICSDate{Time: t.UTC(), AllDay: true, Timezone: "UTC"}, nil
 	}
 
 	if strings.HasSuffix(v, "Z") {
 		t, err := time.Parse("20060102T150405Z", v)
 		if err != nil {
-			return time.Time{}, false, "", err
+			return parsedICSDate{}, err
 		}
-		return t.UTC(), false, "UTC", nil
+		return parsedICSDate{Time: t.UTC(), AllDay: false, Timezone: "UTC"}, nil
 	}
 
 	tzName := strings.TrimSpace(params["TZID"])
@@ -811,9 +825,9 @@ func parseICSDateValue(val string, params map[string]string) (time.Time, bool, s
 	}
 	t, err := time.ParseInLocation("20060102T150405", v, loc)
 	if err != nil {
-		return time.Time{}, false, "", err
+		return parsedICSDate{}, err
 	}
-	return t.UTC(), false, resolvedTZ, nil
+	return parsedICSDate{Time: t.UTC(), AllDay: false, Timezone: resolvedTZ}, nil
 }
 
 func parseICSDuration(raw string) (time.Duration, error) {

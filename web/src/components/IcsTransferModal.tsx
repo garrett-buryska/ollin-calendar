@@ -12,13 +12,15 @@ interface IcsTransferModalProps {
   onImported: () => Promise<void> | void;
 }
 
-function sanitizeDownloadName(name: string): string {
-  const slug = name
-    .toLowerCase()
-    .trim()
-    .replace(/[^a-z0-9_-]+/g, "-")
-    .replace(/^-+|-+$/g, "");
-  return `${slug || "ollin-calendar"}.ics`;
+function parseFilenameFromHeader(header: string | null): string | null {
+  if (!header) return null;
+  const match = header.match(/filename="([^"]+)"/i);
+  return match?.[1] ?? null;
+}
+
+async function readErrorMessage(res: Response, fallback: string): Promise<string> {
+  const body = (await res.json().catch(() => ({}))) as { error?: string };
+  return body.error ?? fallback;
 }
 
 export function IcsTransferModal({
@@ -54,66 +56,61 @@ export function IcsTransferModal({
 
   if (!mode) return null;
 
+  async function runSubmit(fallbackError: string, action: () => Promise<void>) {
+    setError(null);
+    setSubmitting(true);
+    try {
+      await action();
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : fallbackError);
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
   async function handleImportSubmit(e: FormEvent) {
     e.preventDefault();
     if (!selectedFile) {
       setError("Please select an .ics file to import.");
       return;
     }
-    setError(null);
-    setSubmitting(true);
-    try {
+    const file = selectedFile;
+    await runSubmit("Failed to import .ics file", async () => {
       const form = new FormData();
       if (targetCalendarId) {
         form.append("calendar_id", targetCalendarId);
       }
-      form.append("file", selectedFile);
+      form.append("file", file);
 
-      const res = await fetch("/api/ics/import", {
-        method: "POST",
-        body: form,
-      });
+      const res = await fetch("/api/ics/import", { method: "POST", body: form });
       if (!res.ok) {
-        const body = (await res.json().catch(() => ({}))) as { error?: string };
-        throw new Error(body.error ?? "Failed to import .ics file");
+        throw new Error(await readErrorMessage(res, "Failed to import .ics file"));
       }
       await onImported();
-      onClose();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to import .ics file");
-    } finally {
-      setSubmitting(false);
-    }
+    });
   }
 
   async function handleExportSubmit(e: FormEvent) {
     e.preventDefault();
-    setError(null);
-    setSubmitting(true);
-    try {
-      const params = new URLSearchParams();
-      let filename = "ollin-calendar.ics";
-
-      if (exportTarget === "__visible__") {
-        const visibleIds = calendars.filter((c) => !hiddenCalendarIds.has(c.id)).map((c) => c.id);
-        if (visibleIds.length > 0) {
-          params.set("calendar_ids", visibleIds.join(","));
-        }
-      } else {
-        params.set("calendar_id", exportTarget);
-        const cal = calendars.find((c) => c.id === exportTarget);
-        if (cal) {
-          filename = sanitizeDownloadName(cal.name);
-        }
+    const params = new URLSearchParams();
+    if (exportTarget === "__visible__") {
+      const visibleIds = calendars.filter((c) => !hiddenCalendarIds.has(c.id)).map((c) => c.id);
+      if (visibleIds.length === 0) {
+        setError("No visible calendars to export.");
+        return;
       }
+      params.set("calendar_ids", visibleIds.join(","));
+    } else {
+      params.set("calendar_id", exportTarget);
+    }
 
-      const qs = params.toString();
-      const res = await fetch(`/api/ics/export${qs ? `?${qs}` : ""}`);
+    await runSubmit("Failed to export .ics file", async () => {
+      const res = await fetch(`/api/ics/export?${params.toString()}`);
       if (!res.ok) {
-        const body = (await res.json().catch(() => ({}))) as { error?: string };
-        throw new Error(body.error ?? "Failed to export .ics file");
+        throw new Error(await readErrorMessage(res, "Failed to export .ics file"));
       }
-
+      const filename = parseFilenameFromHeader(res.headers.get("Content-Disposition")) ?? "ollin-calendar.ics";
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
@@ -123,13 +120,10 @@ export function IcsTransferModal({
       link.click();
       link.remove();
       URL.revokeObjectURL(url);
-      onClose();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to export .ics file");
-    } finally {
-      setSubmitting(false);
-    }
+    });
   }
+
+  const submitLabel = mode === "import" ? (submitting ? "Importing…" : "Import .ics") : submitting ? "Exporting…" : "Download .ics";
 
   return (
     <div
@@ -163,60 +157,43 @@ export function IcsTransferModal({
           </div>
         )}
 
-        {mode === "import" ? (
-          <form onSubmit={handleImportSubmit} className="space-y-4">
-            <div className="space-y-1.5">
-              <label htmlFor="ics-import-calendar" className="block text-xs font-medium text-[var(--text-secondary)]">
-                Target Calendar
-              </label>
-              <select
-                id="ics-import-calendar"
-                aria-label="Target calendar"
-                value={targetCalendarId}
-                onChange={(e) => setTargetCalendarId(e.target.value)}
-                className="w-full px-3 py-2 text-sm rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)]"
-              >
-                {writableCalendars.map((cal) => (
-                  <option key={cal.id} value={cal.id}>
-                    {cal.name}
-                  </option>
-                ))}
-              </select>
-            </div>
+        <form onSubmit={mode === "import" ? handleImportSubmit : handleExportSubmit} className="space-y-4">
+          {mode === "import" ? (
+            <>
+              <div className="space-y-1.5">
+                <label htmlFor="ics-import-calendar" className="block text-xs font-medium text-[var(--text-secondary)]">
+                  Target Calendar
+                </label>
+                <select
+                  id="ics-import-calendar"
+                  aria-label="Target calendar"
+                  value={targetCalendarId}
+                  onChange={(e) => setTargetCalendarId(e.target.value)}
+                  className="w-full px-3 py-2 text-sm rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)]"
+                >
+                  {writableCalendars.map((cal) => (
+                    <option key={cal.id} value={cal.id}>
+                      {cal.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
 
-            <div className="space-y-1.5">
-              <label htmlFor="ics-import-file" className="block text-xs font-medium text-[var(--text-secondary)]">
-                .ics File
-              </label>
-              <input
-                id="ics-import-file"
-                aria-label="Select .ics file"
-                type="file"
-                accept=".ics,text/calendar"
-                onChange={(e) => setSelectedFile(e.target.files?.[0] ?? null)}
-                className="w-full text-sm text-[var(--text-secondary)] file:mr-3 file:py-1.5 file:px-3 file:rounded-md file:border file:border-[var(--border-subtle)] file:text-xs file:font-medium file:bg-[var(--bg-elevated)] file:text-[var(--text-primary)]"
-              />
-            </div>
-
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={onClose}
-                className="px-3 py-1.5 text-sm border border-[var(--border-subtle)] rounded-lg hover:bg-[var(--bg-elevated)]"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={submitting}
-                className="px-4 py-1.5 text-sm font-medium bg-[var(--accent)] text-white rounded-lg hover:opacity-90 disabled:opacity-60"
-              >
-                {submitting ? "Importing…" : "Import .ics"}
-              </button>
-            </div>
-          </form>
-        ) : (
-          <form onSubmit={handleExportSubmit} className="space-y-4">
+              <div className="space-y-1.5">
+                <label htmlFor="ics-import-file" className="block text-xs font-medium text-[var(--text-secondary)]">
+                  .ics File
+                </label>
+                <input
+                  id="ics-import-file"
+                  aria-label="Select .ics file"
+                  type="file"
+                  accept=".ics,text/calendar"
+                  onChange={(e) => setSelectedFile(e.target.files?.[0] ?? null)}
+                  className="w-full text-sm text-[var(--text-secondary)] file:mr-3 file:py-1.5 file:px-3 file:rounded-md file:border file:border-[var(--border-subtle)] file:text-xs file:font-medium file:bg-[var(--bg-elevated)] file:text-[var(--text-primary)]"
+                />
+              </div>
+            </>
+          ) : (
             <div className="space-y-1.5">
               <label htmlFor="ics-export-scope" className="block text-xs font-medium text-[var(--text-secondary)]">
                 Calendar to Export
@@ -236,25 +213,25 @@ export function IcsTransferModal({
                 ))}
               </select>
             </div>
+          )}
 
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={onClose}
-                className="px-3 py-1.5 text-sm border border-[var(--border-subtle)] rounded-lg hover:bg-[var(--bg-elevated)]"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={submitting}
-                className="px-4 py-1.5 text-sm font-medium bg-[var(--accent)] text-white rounded-lg hover:opacity-90 disabled:opacity-60"
-              >
-                {submitting ? "Exporting…" : "Download .ics"}
-              </button>
-            </div>
-          </form>
-        )}
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-3 py-1.5 text-sm border border-[var(--border-subtle)] rounded-lg hover:bg-[var(--bg-elevated)]"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={submitting}
+              className="px-4 py-1.5 text-sm font-medium bg-[var(--accent)] text-white rounded-lg hover:opacity-90 disabled:opacity-60"
+            >
+              {submitLabel}
+            </button>
+          </div>
+        </form>
       </div>
     </div>
   );
