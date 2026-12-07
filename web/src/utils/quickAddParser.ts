@@ -22,13 +22,11 @@ export interface QuickAddSpan {
 export interface QuickAddCalendarOption {
   id: string;
   name: string;
-  color?: string;
 }
 
 export interface ParseQuickAddOptions {
   referenceDate?: Date;
   calendars?: QuickAddCalendarOption[];
-  defaultDurationMinutes?: number;
 }
 
 export interface ParsedQuickAdd {
@@ -47,6 +45,56 @@ export interface ParsedQuickAdd {
   calendarId: string | null;
   location: string | null;
   spans: QuickAddSpan[];
+}
+
+export function parseLocalDateString(dateStr: string): Date {
+  const [y, mo, d] = dateStr.split("-").map(Number);
+  return new Date(y, mo - 1, d);
+}
+
+function buildTimedRange(
+  dateStr: string,
+  startMinutes: number,
+  durationMinutes: number,
+): { startAt: Date; endAt: Date } {
+  const base = parseLocalDateString(dateStr);
+  const startAt = new Date(
+    base.getFullYear(),
+    base.getMonth(),
+    base.getDate(),
+    Math.floor(startMinutes / 60),
+    startMinutes % 60,
+    0,
+    0,
+  );
+  const endAt = new Date(startAt.getTime() + durationMinutes * 60_000);
+  return { startAt, endAt };
+}
+
+function extractTaggedToken(
+  input: string,
+  re: RegExp,
+  kind: "calendar" | "location",
+  spans: QuickAddSpan[],
+  formatLabel: (raw: string) => string,
+): string | null {
+  for (const m of input.matchAll(re)) {
+    const full = m[1];
+    const start = (m.index ?? 0) + m[0].indexOf(full);
+    const end = start + full.length;
+    if (overlaps(spans, start, end)) continue;
+    const raw = unquote(full.slice(1));
+    if (!raw) continue;
+    spans.push({
+      start,
+      end,
+      text: input.slice(start, end),
+      kind,
+      label: formatLabel(raw),
+    });
+    return raw;
+  }
+  return null;
 }
 
 function overlaps(spans: QuickAddSpan[], start: number, end: number): boolean {
@@ -385,7 +433,7 @@ function extractDuration(input: string, spans: QuickAddSpan[]): number | null {
   return null;
 }
 
-function extractRecurrence(input: string, spans: QuickAddSpan[]): { rrule: string; label: string } {
+function extractRecurrence(input: string, spans: QuickAddSpan[]): string {
   // "every Mon, Wed, Fri" or "every Tue and Thu" or "every Monday"
   const weekdayToken =
     "(?:sun(?:day)?|mon(?:day)?|tue(?:s|sday)?|wed(?:nesday)?|thu(?:r|rs|rsday)?|fri(?:day)?|sat(?:urday)?)";
@@ -406,7 +454,7 @@ function extractRecurrence(input: string, spans: QuickAddSpan[]): { rrule: strin
     if (unique.length === 0) continue;
     const rrule = `FREQ=WEEKLY;BYDAY=${unique.join(",")}`;
     spans.push({ start, end, text: input.slice(start, end), kind: "recurrence", label: rrule });
-    return { rrule, label: rrule };
+    return rrule;
   }
 
   // "every N days/weeks/months/years"
@@ -426,7 +474,7 @@ function extractRecurrence(input: string, spans: QuickAddSpan[]): { rrule: strin
           : "YEARLY";
     const rrule = n > 1 ? `FREQ=${freq};INTERVAL=${n}` : `FREQ=${freq}`;
     spans.push({ start, end, text: input.slice(start, end), kind: "recurrence", label: rrule });
-    return { rrule, label: rrule };
+    return rrule;
   }
 
   const simplePatterns: { re: RegExp; rrule: string; label: string }[] = [
@@ -444,11 +492,11 @@ function extractRecurrence(input: string, spans: QuickAddSpan[]): { rrule: strin
       const end = start + m[0].length;
       if (overlaps(spans, start, end)) continue;
       spans.push({ start, end, text: input.slice(start, end), kind: "recurrence", label });
-      return { rrule, label };
+      return rrule;
     }
   }
 
-  return { rrule: "", label: "" };
+  return "";
 }
 
 function buildTitleFromRemaining(input: string, spans: QuickAddSpan[]): string {
@@ -469,14 +517,15 @@ function buildTitleFromRemaining(input: string, spans: QuickAddSpan[]): string {
   return out.replace(/\s+/g, " ").trim();
 }
 
+const DEFAULT_DURATION_MINUTES = 60;
+
 export function parseQuickAdd(input: string, options: ParseQuickAddOptions = {}): ParsedQuickAdd {
   const ref = options.referenceDate ? new Date(options.referenceDate) : new Date();
   const calendars = options.calendars ?? [];
-  const defaultDuration = options.defaultDurationMinutes ?? 60;
   const spans: QuickAddSpan[] = [];
 
   let intent: QuickAddIntent = "event";
-  const intentMatch = input.match(/^\s*(todo:|task:)/i);
+  const intentMatch = input.match(/^\s*(todo:)/i);
   if (intentMatch) {
     const token = intentMatch[1];
     const start = intentMatch[0].indexOf(token);
@@ -493,50 +542,34 @@ export function parseQuickAdd(input: string, options: ParseQuickAddOptions = {})
 
   let calendarName: string | null = null;
   let calendarId: string | null = null;
-  const calRe = /(?:^|\s)(#(?:"[^"]+"|'[^']+'|[\w-]+))/g;
-  for (const m of input.matchAll(calRe)) {
-    const full = m[1];
-    const start = (m.index ?? 0) + m[0].indexOf(full);
-    const end = start + full.length;
-    if (overlaps(spans, start, end)) continue;
-    const rawName = unquote(full.slice(1));
-    if (!rawName) continue;
-    const matched =
-      calendars.find((c) => c.name.toLowerCase() === rawName.toLowerCase()) ??
-      calendars.find((c) => c.name.toLowerCase().startsWith(rawName.toLowerCase()));
-    calendarName = matched ? matched.name : rawName;
-    calendarId = matched ? matched.id : null;
-    spans.push({
-      start,
-      end,
-      text: input.slice(start, end),
-      kind: "calendar",
-      label: `#${calendarName}`,
-    });
-    break;
+  const rawCal = extractTaggedToken(
+    input,
+    /(?:^|\s)(#(?:"[^"]+"|'[^']+'|[\w-]+))/g,
+    "calendar",
+    spans,
+    (raw) => {
+      const matched =
+        calendars.find((c) => c.name.toLowerCase() === raw.toLowerCase()) ??
+        calendars.find((c) => c.name.toLowerCase().startsWith(raw.toLowerCase()));
+      calendarName = matched ? matched.name : raw;
+      calendarId = matched ? matched.id : null;
+      return `#${calendarName}`;
+    },
+  );
+  if (!rawCal) {
+    calendarName = null;
+    calendarId = null;
   }
 
-  let location: string | null = null;
-  const locRe = /(?:^|\s)(@(?:"[^"]+"|'[^']+'|[^\s,;]+))/g;
-  for (const m of input.matchAll(locRe)) {
-    const full = m[1];
-    const start = (m.index ?? 0) + m[0].indexOf(full);
-    const end = start + full.length;
-    if (overlaps(spans, start, end)) continue;
-    const rawLoc = unquote(full.slice(1));
-    if (!rawLoc) continue;
-    location = rawLoc;
-    spans.push({
-      start,
-      end,
-      text: input.slice(start, end),
-      kind: "location",
-      label: `@${location}`,
-    });
-    break;
-  }
+  const location = extractTaggedToken(
+    input,
+    /(?:^|\s)(@(?:"[^"]+"|'[^']+'|[^\s,;]+))/g,
+    "location",
+    spans,
+    (raw) => `@${raw}`,
+  );
 
-  const { rrule } = extractRecurrence(input, spans);
+  const rrule = extractRecurrence(input, spans);
   const { startTimeMinutes, endTimeMinutes: rawEndTime } = extractTime(input, spans);
   const extractedDuration = extractDuration(input, spans);
   const { date } = extractDate(input, ref, spans);
@@ -547,7 +580,7 @@ export function parseQuickAdd(input: string, options: ParseQuickAddOptions = {})
     if (endTimeMinutes !== null) {
       durationMinutes = endTimeMinutes - startTimeMinutes;
     } else {
-      const dur = extractedDuration ?? defaultDuration;
+      const dur = extractedDuration ?? DEFAULT_DURATION_MINUTES;
       durationMinutes = dur;
       endTimeMinutes = startTimeMinutes + dur;
     }
@@ -556,22 +589,15 @@ export function parseQuickAdd(input: string, options: ParseQuickAddOptions = {})
 
   let startAt: Date | null = null;
   let endAt: Date | null = null;
-  if (date !== null) {
-    const [y, mo, d] = date.split("-").map(Number);
-    if (startTimeMinutes !== null) {
-      startAt = new Date(y, mo - 1, d, Math.floor(startTimeMinutes / 60), startTimeMinutes % 60, 0, 0);
-      const dur = durationMinutes ?? defaultDuration;
-      endAt = new Date(startAt.getTime() + dur * 60_000);
-    } else {
-      startAt = new Date(y, mo - 1, d, 0, 0, 0, 0);
-      endAt = new Date(y, mo - 1, d, 23, 59, 59, 999);
-    }
+  if (date !== null && startTimeMinutes === null) {
+    const base = parseLocalDateString(date);
+    startAt = new Date(base.getFullYear(), base.getMonth(), base.getDate(), 0, 0, 0, 0);
+    endAt = new Date(base.getFullYear(), base.getMonth(), base.getDate(), 23, 59, 59, 999);
   } else if (startTimeMinutes !== null) {
-    const baseDate = toLocalDateInput(ref);
-    const [y, mo, d] = baseDate.split("-").map(Number);
-    startAt = new Date(y, mo - 1, d, Math.floor(startTimeMinutes / 60), startTimeMinutes % 60, 0, 0);
-    const dur = durationMinutes ?? defaultDuration;
-    endAt = new Date(startAt.getTime() + dur * 60_000);
+    const targetDate = date ?? toLocalDateInput(ref);
+    const timed = buildTimedRange(targetDate, startTimeMinutes, durationMinutes ?? DEFAULT_DURATION_MINUTES);
+    startAt = timed.startAt;
+    endAt = timed.endAt;
   }
 
   spans.sort((a, b) => a.start - b.start);

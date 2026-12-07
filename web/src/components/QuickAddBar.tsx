@@ -1,4 +1,4 @@
-import { FormEvent, RefObject, useMemo, useState } from "react";
+import { FormEvent, ReactNode, RefObject, useMemo, useState } from "react";
 import { Calendar } from "../types/calendar";
 import { ParsedQuickAdd, QuickAddTokenKind, parseQuickAdd } from "../utils/quickAddParser";
 
@@ -84,21 +84,52 @@ export function QuickAddBar({
       </div>
 
       {value.trim().length > 0 && (
-        <div className="flex flex-wrap items-center gap-1.5 text-xs" aria-label="Quick add preview">
-          {parsed.title && (
-            <span className="px-2 py-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-primary)] font-medium">
-              Title: {parsed.title}
-            </span>
-          )}
-          {parsed.spans.map((span, idx) => (
-            <span
-              key={`${span.kind}-${span.start}-${idx}`}
-              data-chip-kind={span.kind}
-              className={`px-2 py-0.5 rounded-md border font-medium ${CHIP_STYLES[span.kind]}`}
+        <div className="space-y-1.5">
+          {parsed.spans.length > 0 && (
+            <div
+              className="text-xs text-[var(--text-secondary)] font-mono flex flex-wrap items-center gap-0.5"
+              aria-label="Quick add highlighted spans"
             >
-              {span.label}
-            </span>
-          ))}
+              {(() => {
+                const nodes: ReactNode[] = [];
+                let cursor = 0;
+                parsed.spans.forEach((span, idx) => {
+                  if (span.start > cursor) {
+                    nodes.push(<span key={`txt-${idx}`}>{value.slice(cursor, span.start)}</span>);
+                  }
+                  nodes.push(
+                    <mark
+                      key={`hl-${span.kind}-${span.start}`}
+                      className={`px-1 rounded border ${CHIP_STYLES[span.kind]}`}
+                    >
+                      {value.slice(span.start, span.end)}
+                    </mark>,
+                  );
+                  cursor = span.end;
+                });
+                if (cursor < value.length) {
+                  nodes.push(<span key="txt-tail">{value.slice(cursor)}</span>);
+                }
+                return nodes;
+              })()}
+            </div>
+          )}
+          <div className="flex flex-wrap items-center gap-1.5 text-xs" aria-label="Quick add preview">
+            {parsed.title && (
+              <span className="px-2 py-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-primary)] font-medium">
+                Title: {parsed.title}
+              </span>
+            )}
+            {parsed.spans.map((span, idx) => (
+              <span
+                key={`${span.kind}-${span.start}-${idx}`}
+                data-chip-kind={span.kind}
+                className={`px-2 py-0.5 rounded-md border font-medium ${CHIP_STYLES[span.kind]}`}
+              >
+                {span.label}
+              </span>
+            ))}
+          </div>
         </div>
       )}
 

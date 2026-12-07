@@ -7,7 +7,7 @@ describe("parseQuickAdd", () => {
   it("extracts title, todo: intent, #calendar, and @location with non-overlapping spans", () => {
     const res = parseQuickAdd('todo: Buy groceries #Personal @"Whole Foods"', {
       referenceDate: REF_DATE,
-      calendars: [{ id: "cal-1", name: "Personal", color: "#1d4ed8" }],
+      calendars: [{ id: "cal-1", name: "Personal" }],
     });
 
     expect(res.intent).toBe("task");

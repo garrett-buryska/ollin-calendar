@@ -32,7 +32,7 @@ import { IcsModalMode, IcsTransferModal } from "./IcsTransferModal";
 import { QuickAddBar } from "./QuickAddBar";
 import { TimeGridView } from "./TimeGridView";
 import { YearView } from "./YearView";
-import { ParsedQuickAdd, parseQuickAdd } from "../utils/quickAddParser";
+import { ParsedQuickAdd, parseLocalDateString, parseQuickAdd } from "../utils/quickAddParser";
 
 export type { Calendar, CalendarEvent, CalendarMember, CalendarMode, EventVisibility, RecurrenceScope };
 
@@ -821,10 +821,9 @@ export function CalendarView({
 
   const getDynamicCommandItems = useCallback(
     (query: string): CommandPaletteItem[] => {
-      const parsed = parseQuickAdd(query, { referenceDate: anchorDate });
+      const parsed = parseQuickAdd(query, { referenceDate: new Date() });
       if (!parsed.date) return [];
-      const [y, mo, d] = parsed.date.split("-").map(Number);
-      const targetDate = new Date(y, mo - 1, d);
+      const targetDate = parseLocalDateString(parsed.date);
       return [
         {
           id: `jump-date-${parsed.date}`,
@@ -835,7 +834,7 @@ export function CalendarView({
         },
       ];
     },
-    [anchorDate],
+    [],
   );
 
   const headerLabel = useMemo(() => {
