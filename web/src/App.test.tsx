@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import App, { resolveCoreOrigin } from "./App";
@@ -25,7 +25,7 @@ describe("Ollin Calendar App", () => {
         all_day: false,
         timezone: "UTC",
         visibility: "household_view",
-        recurrence: "weekly",
+        rrule: "FREQ=WEEKLY",
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
       },
@@ -101,7 +101,7 @@ describe("Ollin Calendar App", () => {
     await user.click(screen.getByRole("button", { name: "+ New Event" }));
     await user.type(screen.getByLabelText("Title"), "Trash Pickup");
     await user.selectOptions(screen.getByLabelText("Visibility"), "household_edit");
-    await user.selectOptions(screen.getByLabelText("Recurrence"), "weekly");
+    await user.selectOptions(screen.getByLabelText("Recurrence"), "WEEKLY");
     await user.click(screen.getByRole("button", { name: "Create Event" }));
 
     await waitFor(() => {
@@ -115,7 +115,7 @@ describe("Ollin Calendar App", () => {
     const sent = JSON.parse(String(postCall?.[1]?.body));
     expect(sent.title).toBe("Trash Pickup");
     expect(sent.visibility).toBe("household_edit");
-    expect(sent.recurrence).toBe("weekly");
+    expect(sent.rrule).toBe("FREQ=WEEKLY");
   });
 
   it("derives Ollin Core origin and renders <ollin-app-launcher> in the header", async () => {
@@ -503,5 +503,482 @@ describe("Ollin Calendar App", () => {
     expect(lastPutBody.week_start_day).toBe("monday");
     expect(lastPutBody.dim_weekends).toBe(false);
     expect(lastPutBody.show_declined_events).toBe(false);
+  });
+
+  it("supports all 7 calendar views and keyboard shortcuts (1-7, T, C, arrows/brackets)", async () => {
+    const today = new Date();
+    const start = new Date(today.getFullYear(), today.getMonth(), today.getDate(), 10, 0, 0, 0);
+    const end = new Date(today.getFullYear(), today.getMonth(), today.getDate(), 11, 0, 0, 0);
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === "/api/me") return new Response(JSON.stringify({ member: alice }), { status: 200 });
+      if (url === "/api/members") return new Response(JSON.stringify({ members: [alice] }), { status: 200 });
+      if (url === "/api/calendars") {
+        return new Response(
+          JSON.stringify({
+            calendars: [{ id: "cal-1", owner_id: alice.id, name: "Personal", color: "#1d4ed8", visibility: "private", sort_order: 0, is_visible: true }],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.startsWith("/api/events")) {
+        return new Response(
+          JSON.stringify({
+            events: [
+              {
+                id: "evt-1",
+                calendar_id: "cal-1",
+                calendar_color: "#1d4ed8",
+                owner_id: alice.id,
+                title: "Morning Standup",
+                description: "",
+                location: "",
+                meeting_url: "",
+                color: "",
+                start_at: start.toISOString(),
+                end_at: end.toISOString(),
+                all_day: false,
+                timezone: "UTC",
+                visibility: "private",
+                recurrence: "none",
+                created_at: start.toISOString(),
+                updated_at: start.toISOString(),
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ error: "not found" }), { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const user = userEvent.setup();
+    const { container } = render(<App />);
+
+    expect(await screen.findByText("Morning Standup")).toBeInTheDocument();
+
+    // All 7 view buttons are present in the top bar.
+    for (const label of ["Day", "3-Day", "Work Week", "Week", "Month", "Agenda", "Year"]) {
+      expect(screen.getByRole("button", { name: label })).toBeInTheDocument();
+    }
+
+    // Keyboard shortcuts 1-7 switch views.
+    await user.keyboard("1");
+    expect(container.querySelector("[data-view-mode]")).toHaveAttribute("data-view-mode", "day");
+
+    await user.keyboard("2");
+    expect(container.querySelector("[data-view-mode]")).toHaveAttribute("data-view-mode", "3day");
+
+    await user.keyboard("3");
+    expect(container.querySelector("[data-view-mode]")).toHaveAttribute("data-view-mode", "work_week");
+
+    await user.keyboard("4");
+    expect(container.querySelector("[data-view-mode]")).toHaveAttribute("data-view-mode", "week");
+
+    await user.keyboard("5");
+    expect(container.querySelector("[data-view-mode]")).toHaveAttribute("data-view-mode", "month");
+
+    await user.keyboard("6");
+    expect(container.querySelector("[data-view-mode]")).toHaveAttribute("data-view-mode", "agenda");
+    expect(screen.getByText("Morning Standup")).toBeInTheDocument();
+
+    await user.keyboard("7");
+    expect(container.querySelector("[data-view-mode]")).toHaveAttribute("data-view-mode", "year");
+    expect(screen.getByText(String(today.getFullYear()))).toBeInTheDocument();
+
+    // Bracket navigation and 't' for Today work.
+    await user.keyboard("]");
+    expect(screen.getByText(String(today.getFullYear() + 1))).toBeInTheDocument();
+    await user.keyboard("t");
+    expect(screen.getByText(String(today.getFullYear()))).toBeInTheDocument();
+
+    // 'c' opens the New Event inspector, and typing '1' inside Title input does NOT switch views.
+    await user.keyboard("c");
+    const titleInput = await screen.findByLabelText("Title");
+    await user.type(titleInput, "1-on-1");
+    expect(container.querySelector("[data-view-mode]")).toHaveAttribute("data-view-mode", "year");
+  });
+
+  it("supports rich Event fields (location, meeting URL quick-join link, and custom color override)", async () => {
+    const events: Array<Record<string, unknown>> = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+      if (url === "/api/me") return new Response(JSON.stringify({ member: alice }), { status: 200 });
+      if (url === "/api/members") return new Response(JSON.stringify({ members: [alice] }), { status: 200 });
+      if (url === "/api/calendars") {
+        return new Response(
+          JSON.stringify({
+            calendars: [{ id: "cal-1", owner_id: alice.id, name: "Personal", color: "#1d4ed8", visibility: "private", sort_order: 0, is_visible: true }],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.startsWith("/api/events") && method === "GET") {
+        return new Response(JSON.stringify({ events }), { status: 200 });
+      }
+      if (url === "/api/events" && method === "POST") {
+        const body = JSON.parse(String(init?.body ?? "{}"));
+        const created = {
+          id: "evt-rich-1",
+          owner_id: alice.id,
+          owner_name: "alice",
+          ...body,
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        };
+        events.push(created);
+        return new Response(JSON.stringify({ event: created }), { status: 201 });
+      }
+      return new Response(JSON.stringify({ error: "not found" }), { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const user = userEvent.setup();
+    render(<App />);
+    expect(await screen.findByText("Ollin Calendar")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "+ New Event" }));
+    await user.type(screen.getByLabelText("Title"), "Client Demo");
+    await user.type(screen.getByLabelText("Location"), "Conf Room B");
+    await user.type(screen.getByLabelText("Meeting URL"), "https://meet.example.com/demo");
+    await user.click(screen.getByRole("button", { name: "Color #be123c" }));
+    await user.click(screen.getByRole("button", { name: "Create Event" }));
+
+    const eventCard = await screen.findByText("Client Demo");
+    expect(eventCard).toBeInTheDocument();
+
+    const postCall = fetchMock.mock.calls.find(([url, init]) => url === "/api/events" && init?.method === "POST");
+    const sent = JSON.parse(String(postCall?.[1]?.body));
+    expect(sent.location).toBe("Conf Room B");
+    expect(sent.meeting_url).toBe("https://meet.example.com/demo");
+    expect(sent.color).toBe("#be123c");
+
+    // Re-open the event in the inspector and verify the quick-join link is rendered.
+    await user.click(eventCard);
+    const joinLink = await screen.findByRole("link", { name: /Join meeting/i });
+    expect(joinLink).toHaveAttribute("href", "https://meet.example.com/demo");
+  });
+
+  it("renders time-grid views with working-hours shading, live current-time indicator, and optional secondary timezone rail", async () => {
+    const today = new Date();
+    const start = new Date(today.getFullYear(), today.getMonth(), today.getDate(), 10, 0, 0, 0);
+    const end = new Date(today.getFullYear(), today.getMonth(), today.getDate(), 11, 30, 0, 0);
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === "/api/me") return new Response(JSON.stringify({ member: alice }), { status: 200 });
+      if (url === "/api/members") return new Response(JSON.stringify({ members: [alice] }), { status: 200 });
+      if (url === "/api/calendars") {
+        return new Response(
+          JSON.stringify({
+            calendars: [{ id: "cal-1", owner_id: alice.id, name: "Personal", color: "#1d4ed8", visibility: "private", sort_order: 0, is_visible: true }],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.startsWith("/api/events")) {
+        return new Response(
+          JSON.stringify({
+            events: [
+              {
+                id: "evt-grid-1",
+                calendar_id: "cal-1",
+                calendar_color: "#1d4ed8",
+                owner_id: alice.id,
+                title: "Deep Work",
+                description: "",
+                location: "Desk",
+                meeting_url: "",
+                color: "",
+                start_at: start.toISOString(),
+                end_at: end.toISOString(),
+                all_day: false,
+                timezone: "UTC",
+                visibility: "private",
+                recurrence: "none",
+                created_at: start.toISOString(),
+                updated_at: start.toISOString(),
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ error: "not found" }), { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const user = userEvent.setup();
+    const { container } = render(<App />);
+    expect(await screen.findByText("Deep Work")).toBeInTheDocument();
+
+    // Switch to Week view (time-grid).
+    await user.click(screen.getByRole("button", { name: "Week" }));
+    expect(container.querySelector("[data-view-mode]")).toHaveAttribute("data-view-mode", "week");
+    expect(screen.getByTestId("current-time-indicator")).toBeInTheDocument();
+
+    // Working hours shading: 09:00 is working hour, 02:00 is non-working hour.
+    expect(container.querySelector('[data-hour="9"][data-working-hour="true"]')).toBeInTheDocument();
+    expect(container.querySelector('[data-hour="2"][data-working-hour="false"]')).toBeInTheDocument();
+
+    // Secondary timezone rail is off initially, then appears when selected.
+    expect(screen.queryByTestId("secondary-timezone-rail")).not.toBeInTheDocument();
+    await user.selectOptions(screen.getByLabelText("Secondary timezone"), "Europe/London");
+    expect(screen.getByTestId("secondary-timezone-rail")).toBeInTheDocument();
+  });
+
+  it("supports drag-to-create, drag-to-move, and drag-to-resize on time-grid views", async () => {
+    const today = new Date();
+    const start = new Date(today.getFullYear(), today.getMonth(), today.getDate(), 9, 0, 0, 0);
+    const end = new Date(today.getFullYear(), today.getMonth(), today.getDate(), 10, 0, 0, 0);
+    const events: Array<Record<string, unknown>> = [
+      {
+        id: "evt-dnd-1",
+        calendar_id: "cal-1",
+        calendar_color: "#1d4ed8",
+        owner_id: alice.id,
+        title: "Sprint Planning",
+        description: "",
+        location: "",
+        meeting_url: "",
+        color: "",
+        start_at: start.toISOString(),
+        end_at: end.toISOString(),
+        all_day: false,
+        timezone: "UTC",
+        visibility: "private",
+        recurrence: "none",
+        created_at: start.toISOString(),
+        updated_at: start.toISOString(),
+      },
+    ];
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+      if (url === "/api/me") return new Response(JSON.stringify({ member: alice }), { status: 200 });
+      if (url === "/api/members") return new Response(JSON.stringify({ members: [alice] }), { status: 200 });
+      if (url === "/api/calendars") {
+        return new Response(
+          JSON.stringify({
+            calendars: [{ id: "cal-1", owner_id: alice.id, name: "Personal", color: "#1d4ed8", visibility: "private", sort_order: 0, is_visible: true }],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.startsWith("/api/events") && method === "GET") {
+        return new Response(JSON.stringify({ events }), { status: 200 });
+      }
+      if (url === "/api/events" && method === "POST") {
+        const body = JSON.parse(String(init?.body ?? "{}"));
+        const created = { id: "evt-dnd-2", owner_id: alice.id, ...body, created_at: new Date().toISOString(), updated_at: new Date().toISOString() };
+        events.push(created);
+        return new Response(JSON.stringify({ event: created }), { status: 201 });
+      }
+      if (url === "/api/events/evt-dnd-1" && method === "PUT") {
+        const body = JSON.parse(String(init?.body ?? "{}"));
+        events[0] = { ...events[0], ...body };
+        return new Response(JSON.stringify({ event: events[0] }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ error: "not found" }), { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const user = userEvent.setup();
+    const { container } = render(<App />);
+    expect(await screen.findByText("Sprint Planning")).toBeInTheDocument();
+
+    // Switch to Day view so there is 1 day column.
+    await user.click(screen.getByRole("button", { name: "Day" }));
+    const dayCol = container.querySelector("[data-day-column]") as HTMLElement;
+    expect(dayCol).toBeInTheDocument();
+
+    // 1. Drag-to-create from 13:00 (y=624) to 14:00 (y=672).
+    fireEvent.mouseDown(dayCol, { button: 0, clientX: 50, clientY: 13 * 48 });
+    fireEvent.mouseMove(window, { clientX: 50, clientY: 14 * 48 });
+    expect(screen.getByTestId("drag-create-preview")).toBeInTheDocument();
+    fireEvent.mouseUp(window, { clientX: 50, clientY: 14 * 48 });
+
+    const titleInput = await screen.findByLabelText("Title");
+    await user.type(titleInput, "Afternoon Focus");
+    await user.click(screen.getByRole("button", { name: "Create Event" }));
+    expect(await screen.findByText("Afternoon Focus")).toBeInTheDocument();
+
+    // 2. Drag-to-move "Sprint Planning" from 09:00 to 11:00.
+    const eventCard = container.querySelector('[data-event-id="evt-dnd-1"]') as HTMLElement;
+    fireEvent.mouseDown(eventCard, { button: 0, clientX: 50, clientY: 9 * 48 + 10 });
+    fireEvent.mouseMove(window, { clientX: 50, clientY: 11 * 48 + 10 });
+    fireEvent.mouseUp(window, { clientX: 50, clientY: 11 * 48 + 10 });
+
+    await waitFor(() => {
+      const putCalls = fetchMock.mock.calls.filter(([url, init]) => url === "/api/events/evt-dnd-1" && init?.method === "PUT");
+      expect(putCalls.length).toBe(1);
+    });
+    const moveBody = JSON.parse(
+      String(fetchMock.mock.calls.find(([url, init]) => url === "/api/events/evt-dnd-1" && init?.method === "PUT")?.[1]?.body),
+    );
+    expect(new Date(moveBody.start_at).getHours()).toBe(11);
+    expect(new Date(moveBody.end_at).getHours()).toBe(12);
+
+    // 3. Drag-to-resize "Sprint Planning" bottom edge from 12:00 to 13:30.
+    const resizeHandle = screen.getByTestId("resize-handle-evt-dnd-1");
+    fireEvent.mouseDown(resizeHandle, { button: 0, clientX: 50, clientY: 12 * 48 });
+    fireEvent.mouseMove(window, { clientX: 50, clientY: 13 * 48 + 24 });
+    fireEvent.mouseUp(window, { clientX: 50, clientY: 13 * 48 + 24 });
+
+    await waitFor(() => {
+      const putCalls = fetchMock.mock.calls.filter(([url, init]) => url === "/api/events/evt-dnd-1" && init?.method === "PUT");
+      expect(putCalls.length).toBe(2);
+    });
+    const resizeCalls = fetchMock.mock.calls.filter(([url, init]) => url === "/api/events/evt-dnd-1" && init?.method === "PUT");
+    const resizeBody = JSON.parse(String(resizeCalls[1][1]?.body));
+    expect(new Date(resizeBody.end_at).getHours()).toBe(13);
+    expect(new Date(resizeBody.end_at).getMinutes()).toBe(30);
+  });
+
+  it("supports custom RFC 5545 RRULE builder and recurring edit/delete scope prompt", async () => {
+    const today = new Date();
+    const startISO = new Date(today.getFullYear(), today.getMonth(), today.getDate(), 9, 0, 0, 0).toISOString();
+    const endISO = new Date(today.getFullYear(), today.getMonth(), today.getDate(), 10, 0, 0, 0).toISOString();
+
+    const events: Array<Record<string, unknown>> = [
+      {
+        id: "evt-rec-1",
+        calendar_id: "cal-1",
+        owner_id: alice.id,
+        owner_name: "alice",
+        title: "Team Standup",
+        description: "",
+        start_at: startISO,
+        end_at: endISO,
+        occurrence_at: startISO,
+        series_start_at: startISO,
+        series_end_at: endISO,
+        all_day: false,
+        timezone: "UTC",
+        visibility: "private",
+        rrule: "FREQ=WEEKLY",
+        created_at: startISO,
+        updated_at: startISO,
+      },
+    ];
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+
+      if (url === "/api/me") {
+        return new Response(JSON.stringify({ member: alice }), { status: 200 });
+      }
+      if (url === "/api/members") {
+        return new Response(JSON.stringify({ members: [alice] }), { status: 200 });
+      }
+      if (url === "/api/appearance") {
+        return new Response(JSON.stringify({ profile: {} }), { status: 200 });
+      }
+      if (url === "/api/calendars" && method === "GET") {
+        return new Response(
+          JSON.stringify({
+            calendars: [
+              {
+                id: "cal-1",
+                owner_id: alice.id,
+                owner_name: "alice",
+                name: "Personal",
+                color: "#1d4ed8",
+                visibility: "private",
+                sort_order: 0,
+                is_visible: true,
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.startsWith("/api/events") && method === "GET") {
+        return new Response(JSON.stringify({ events }), { status: 200 });
+      }
+      if (url === "/api/events" && method === "POST") {
+        const body = JSON.parse(String(init?.body ?? "{}"));
+        const created = { id: "evt-rec-2", owner_id: alice.id, ...body, created_at: startISO, updated_at: startISO };
+        events.push(created);
+        return new Response(JSON.stringify({ event: created }), { status: 201 });
+      }
+      if (url === "/api/events/evt-rec-1" && method === "PUT") {
+        const body = JSON.parse(String(init?.body ?? "{}"));
+        events[0] = { ...events[0], ...body };
+        return new Response(JSON.stringify({ event: events[0] }), { status: 200 });
+      }
+      if (url.startsWith("/api/events/evt-rec-1") && method === "DELETE") {
+        events.splice(0, 1);
+        return new Response(JSON.stringify({ deleted: true }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ error: "not found" }), { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    expect(await screen.findByText("Team Standup")).toBeInTheDocument();
+
+    // 1. Create a custom RRULE event: Weekly, every 2 weeks, MO + WE, 4 occurrences.
+    await user.click(screen.getByRole("button", { name: "+ New Event" }));
+    await user.type(screen.getByLabelText("Title"), "Biweekly Sync");
+    await user.selectOptions(screen.getByLabelText("Recurrence"), "WEEKLY");
+
+    const intervalInput = screen.getByLabelText("Repeat every");
+    fireEvent.change(intervalInput, { target: { value: "2" } });
+
+    await user.click(screen.getByRole("button", { name: "MO" }));
+    await user.click(screen.getByRole("button", { name: "WE" }));
+    await user.selectOptions(screen.getByLabelText("Ends"), "count");
+    const countInput = screen.getByLabelText("Occurrences");
+    fireEvent.change(countInput, { target: { value: "4" } });
+
+    await user.click(screen.getByRole("button", { name: "Create Event" }));
+
+    await waitFor(() => {
+      expect(screen.getByText("Biweekly Sync")).toBeInTheDocument();
+    });
+    const postCall = fetchMock.mock.calls.find(([url, init]) => url === "/api/events" && init?.method === "POST");
+    const postBody = JSON.parse(String(postCall?.[1]?.body));
+    expect(postBody.rrule).toBe("FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE;COUNT=4");
+
+    // 2. Edit recurring occurrence -> prompts for scope -> choose "This event".
+    await user.click(screen.getByText("Team Standup"));
+    const titleInput = await screen.findByLabelText("Title");
+    await user.clear(titleInput);
+    await user.type(titleInput, "One-off Standup");
+    await user.click(screen.getByRole("button", { name: "Save Changes" }));
+
+    expect(await screen.findByText("Edit recurring event")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "This event" }));
+
+    await waitFor(() => {
+      expect(screen.getByText("One-off Standup")).toBeInTheDocument();
+    });
+    const putCall = fetchMock.mock.calls.find(([url, init]) => url === "/api/events/evt-rec-1" && init?.method === "PUT");
+    const putBody = JSON.parse(String(putCall?.[1]?.body));
+    expect(putBody.scope).toBe("this_event");
+    expect(putBody.occurrence_at).toBe(startISO);
+
+    // 3. Delete recurring occurrence -> prompts for scope -> choose "This and following".
+    await user.click(screen.getByText("One-off Standup"));
+    await user.click(await screen.findByRole("button", { name: "Delete" }));
+    expect(await screen.findByText("Delete recurring event")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "This and following" }));
+
+    await waitFor(() => {
+      const delCall = fetchMock.mock.calls.find(
+        ([url, init]) => typeof url === "string" && url.startsWith("/api/events/evt-rec-1") && init?.method === "DELETE",
+      );
+      expect(delCall).toBeDefined();
+      expect(String(delCall?.[0])).toContain("scope=this_and_following");
+      expect(String(delCall?.[0])).toContain(`occurrence_at=${encodeURIComponent(startISO)}`);
+    });
   });
 });

@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AppearanceProfile,
-  ClockFormat,
   DEFAULT_APPEARANCE_PROFILE,
   WeekStartDay,
   rotateWeekdays,
@@ -14,16 +13,18 @@ import {
   CalendarMember,
   CalendarMode,
   EventVisibility,
-  RecurrenceRule,
+  RecurrenceScope,
   VISIBILITY_BADGES,
-  VISIBILITY_LABELS,
   fetchJSON,
 } from "../types/calendar";
 import { pad2, toLocalDateInput } from "../utils/date";
+import { AgendaView } from "./AgendaView";
 import { CalendarSidebar } from "./CalendarSidebar";
 import { EventInspector } from "./EventInspector";
+import { TimeGridView } from "./TimeGridView";
+import { YearView } from "./YearView";
 
-export type { Calendar, CalendarEvent, CalendarMember, CalendarMode, EventVisibility, RecurrenceRule };
+export type { Calendar, CalendarEvent, CalendarMember, CalendarMode, EventVisibility, RecurrenceScope };
 
 interface CalendarViewProps {
   currentMember: CalendarMember;
@@ -52,6 +53,16 @@ function addDays(d: Date, days: number): Date {
   return next;
 }
 
+const VIEW_MODES: { id: CalendarMode; label: string; shortcut: string }[] = [
+  { id: "day", label: "Day", shortcut: "1" },
+  { id: "3day", label: "3-Day", shortcut: "2" },
+  { id: "work_week", label: "Work Week", shortcut: "3" },
+  { id: "week", label: "Week", shortcut: "4" },
+  { id: "month", label: "Month", shortcut: "5" },
+  { id: "agenda", label: "Agenda", shortcut: "6" },
+  { id: "year", label: "Year", shortcut: "7" },
+];
+
 function getVisibleRange(
   anchor: Date,
   mode: CalendarMode,
@@ -61,11 +72,37 @@ function getVisibleRange(
     const start = startOfDay(anchor);
     return { start, end: endOfDay(start), days: [start] };
   }
+  if (mode === "3day") {
+    const start = startOfDay(anchor);
+    const days = Array.from({ length: 3 }, (_, i) => addDays(start, i));
+    return { start, end: endOfDay(days[2]), days };
+  }
+  if (mode === "work_week") {
+    const base = startOfDay(anchor);
+    const mondayOffset = (base.getDay() + 6) % 7;
+    const start = addDays(base, -mondayOffset);
+    const days = Array.from({ length: 5 }, (_, i) => addDays(start, i));
+    return { start, end: endOfDay(days[4]), days };
+  }
   if (mode === "week") {
     const base = startOfDay(anchor);
     const start = addDays(base, -weekStartOffset(base, weekStartDay));
     const days = Array.from({ length: 7 }, (_, i) => addDays(start, i));
     return { start, end: endOfDay(days[6]), days };
+  }
+  if (mode === "agenda") {
+    const start = startOfDay(anchor);
+    const days = Array.from({ length: 30 }, (_, i) => addDays(start, i));
+    return { start, end: endOfDay(days[29]), days };
+  }
+  if (mode === "year") {
+    const start = new Date(anchor.getFullYear(), 0, 1, 0, 0, 0, 0);
+    const end = new Date(anchor.getFullYear(), 11, 31, 23, 59, 59, 999);
+    const days: Date[] = [];
+    for (let d = new Date(start); d <= end; d = addDays(d, 1)) {
+      days.push(new Date(d));
+    }
+    return { start, end, days };
   }
 
   const firstOfMonth = new Date(anchor.getFullYear(), anchor.getMonth(), 1);
@@ -86,18 +123,6 @@ function eventSpansDay(ev: CalendarEvent, day: Date): boolean {
   return evStart <= endOfDay(day) && evEnd >= startOfDay(day);
 }
 
-function formatEventTime(ev: CalendarEvent, clockFormat: ClockFormat = "12h"): string {
-  if (ev.all_day) return "All day";
-  const start = new Date(ev.start_at);
-  const end = new Date(ev.end_at);
-  const opts: Intl.DateTimeFormatOptions = {
-    hour: clockFormat === "24h" ? "2-digit" : "numeric",
-    minute: "2-digit",
-    hour12: clockFormat === "12h",
-  };
-  return `${start.toLocaleTimeString([], opts)} – ${end.toLocaleTimeString([], opts)}`;
-}
-
 export function CalendarView({
   currentMember,
   initialDate,
@@ -115,6 +140,14 @@ export function CalendarView({
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [editingEvent, setEditingEvent] = useState<CalendarEvent | null>(null);
   const [inspectorDate, setInspectorDate] = useState<Date>(() => initialDate ?? new Date());
+  const [inspectorRange, setInspectorRange] = useState<{ start: Date; end: Date } | null>(null);
+  const [secondaryTimezone, setSecondaryTimezone] = useState<string>(() => {
+    try {
+      return window.localStorage.getItem("ollin-calendar-secondary-tz") ?? "";
+    } catch {
+      return "";
+    }
+  });
 
   const range = useMemo(
     () => getVisibleRange(anchorDate, mode, appearance.week_start_day),
@@ -193,16 +226,56 @@ export function CalendarView({
     return map;
   }, [range.days, visibleEvents]);
 
-  function openCreateInspector(day?: Date) {
+  function openCreateInspector(day?: Date, slotRange?: { start: Date; end: Date }) {
     setEditingEvent(null);
-    setInspectorDate(day ?? anchorDate);
+    setInspectorDate(slotRange?.start ?? day ?? anchorDate);
+    setInspectorRange(slotRange ?? null);
     setInspectorOpen(true);
   }
 
   function openEditInspector(ev: CalendarEvent) {
     setEditingEvent(ev);
     setInspectorDate(new Date(ev.start_at));
+    setInspectorRange(null);
     setInspectorOpen(true);
+  }
+
+  function handleChangeSecondaryTimezone(tz: string) {
+    setSecondaryTimezone(tz);
+    try {
+      window.localStorage.setItem("ollin-calendar-secondary-tz", tz);
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
+  async function handleUpdateEventTime(ev: CalendarEvent, start: Date, end: Date) {
+    const isRecurring = Boolean(ev.rrule);
+    await fetchJSON(
+      `/api/events/${ev.id}`,
+      {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          calendar_id: ev.calendar_id,
+          title: ev.title,
+          description: ev.description,
+          location: ev.location ?? "",
+          meeting_url: ev.meeting_url ?? "",
+          color: ev.color ?? "",
+          start_at: start.toISOString(),
+          end_at: end.toISOString(),
+          all_day: ev.all_day,
+          timezone: ev.timezone || "UTC",
+          visibility: ev.visibility,
+          visibility_override: ev.visibility_override ?? null,
+          rrule: ev.rrule ?? "",
+          ...(isRecurring ? { scope: "this_event", occurrence_at: ev.occurrence_at ?? ev.start_at } : {}),
+        }),
+      },
+      "Failed to update event time",
+    );
+    await loadEvents();
   }
 
   async function handleSaveEvent(payload: Record<string, unknown>, editingId: string | null) {
@@ -220,8 +293,13 @@ export function CalendarView({
     await loadEvents();
   }
 
-  async function handleDeleteEvent(id: string) {
-    await fetchJSON(`/api/events/${id}`, { method: "DELETE" }, "Failed to delete event");
+  async function handleDeleteEvent(id: string, scope?: RecurrenceScope, occurrenceAt?: string) {
+    const params = new URLSearchParams();
+    if (scope) params.set("scope", scope);
+    if (occurrenceAt) params.set("occurrence_at", occurrenceAt);
+    const qs = params.toString();
+    const url = qs ? `/api/events/${id}?${qs}` : `/api/events/${id}`;
+    await fetchJSON(url, { method: "DELETE" }, "Failed to delete event");
     await loadEvents();
   }
 
@@ -293,24 +371,78 @@ export function CalendarView({
     }
   }
 
-  function shiftAnchor(direction: -1 | 1) {
-    if (mode === "day") {
-      setAnchorDate((d) => addDays(d, direction));
-    } else if (mode === "week") {
-      setAnchorDate((d) => addDays(d, direction * 7));
-    } else {
-      setAnchorDate((d) => new Date(d.getFullYear(), d.getMonth() + direction, 1));
+  const shiftAnchor = useCallback(
+    (direction: -1 | 1) => {
+      if (mode === "day") {
+        setAnchorDate((d) => addDays(d, direction));
+      } else if (mode === "3day") {
+        setAnchorDate((d) => addDays(d, direction * 3));
+      } else if (mode === "work_week" || mode === "week") {
+        setAnchorDate((d) => addDays(d, direction * 7));
+      } else if (mode === "agenda") {
+        setAnchorDate((d) => addDays(d, direction * 14));
+      } else if (mode === "year") {
+        setAnchorDate((d) => new Date(d.getFullYear() + direction, d.getMonth(), 1));
+      } else {
+        setAnchorDate((d) => new Date(d.getFullYear(), d.getMonth() + direction, 1));
+      }
+    },
+    [mode],
+  );
+
+  useEffect(() => {
+    function handleKeyDown(e: KeyboardEvent) {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+
+      const shortcutMode = VIEW_MODES.find((v) => v.shortcut === e.key);
+      if (shortcutMode) {
+        e.preventDefault();
+        setMode(shortcutMode.id);
+        return;
+      }
+      if (e.key === "t" || e.key === "T") {
+        e.preventDefault();
+        setAnchorDate(new Date());
+      } else if (e.key === "c" || e.key === "C") {
+        e.preventDefault();
+        setEditingEvent(null);
+        setInspectorDate(anchorDate);
+        setInspectorRange(null);
+        setInspectorOpen(true);
+      } else if (e.key === "ArrowLeft" || e.key === "[") {
+        e.preventDefault();
+        shiftAnchor(-1);
+      } else if (e.key === "ArrowRight" || e.key === "]") {
+        e.preventDefault();
+        shiftAnchor(1);
+      }
     }
-  }
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [anchorDate, shiftAnchor]);
 
   const headerLabel = useMemo(() => {
     if (mode === "day") {
       return anchorDate.toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric", year: "numeric" });
     }
-    if (mode === "week") {
+    if (mode === "3day" || mode === "work_week" || mode === "week" || mode === "agenda") {
       const first = range.days[0];
-      const last = range.days[6];
+      const last = range.days[range.days.length - 1];
       return `${first.toLocaleDateString(undefined, { month: "short", day: "numeric" })} – ${last.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })}`;
+    }
+    if (mode === "year") {
+      return String(anchorDate.getFullYear());
     }
     return anchorDate.toLocaleDateString(undefined, { month: "long", year: "numeric" });
   }, [anchorDate, mode, range.days]);
@@ -362,18 +494,19 @@ export function CalendarView({
             <h2 className="ml-2 font-editorial text-lg font-semibold text-[var(--text-primary)]">{headerLabel}</h2>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
             <div className="inline-flex rounded-lg border border-[var(--border-subtle)] p-0.5 bg-[var(--bg-elevated)]">
-              {(["month", "week", "day"] as const).map((m) => (
+              {VIEW_MODES.map((m) => (
                 <button
-                  key={m}
+                  key={m.id}
                   type="button"
-                  onClick={() => setMode(m)}
-                  className={`px-3 py-1 text-xs font-medium rounded-md capitalize ${
-                    mode === m ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs" : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  title={`${m.label} (${m.shortcut})`}
+                  onClick={() => setMode(m.id)}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-md ${
+                    mode === m.id ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs" : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                   }`}
                 >
-                  {m === "month" ? "Month" : m === "week" ? "Week" : "Day"}
+                  {m.label}
                 </button>
               ))}
             </div>
@@ -397,44 +530,40 @@ export function CalendarView({
           <div className="bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-xl p-8 text-center text-sm text-[var(--text-muted)]">
             Loading events…
           </div>
-        ) : mode === "day" ? (
-          <div
-            className="bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-xl p-4 space-y-2"
-            data-working-hours={`${appearance.working_hours_start}-${appearance.working_hours_end}`}
-          >
-            <div className="flex items-center justify-between text-xs text-[var(--text-muted)] pb-1 border-b border-[var(--border-subtle)]/60">
-              <span>Working hours: {appearance.working_hours_start} – {appearance.working_hours_end}</span>
-            </div>
-            {(eventsByDay.get(dateKey(range.days[0])) ?? []).length === 0 ? (
-              <p className="text-sm text-[var(--text-muted)] py-6 text-center">No events scheduled for this day.</p>
-            ) : (
-              (eventsByDay.get(dateKey(range.days[0])) ?? []).map((ev) => (
-                <button
-                  key={`${ev.id}-${ev.start_at}`}
-                  type="button"
-                  onClick={() => openEditInspector(ev)}
-                  className="w-full text-left border border-[var(--border-subtle)] rounded-lg p-3 hover:bg-[var(--bg-elevated)]/60 flex items-center justify-between gap-3"
-                >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    {ev.calendar_color && (
-                      <span className="h-2.5 w-2.5 rounded-full shrink-0" style={{ backgroundColor: ev.calendar_color }} />
-                    )}
-                    <div className="min-w-0">
-                      <div className="font-medium text-[var(--text-primary)] text-sm truncate">{ev.title}</div>
-                      <div className="text-xs text-[var(--text-muted)]">
-                        {formatEventTime(ev, appearance.clock_format)} {ev.owner_name ? `· ${ev.owner_name}` : ""}
-                      </div>
-                    </div>
-                  </div>
-                  <span className={`text-xs px-2 py-0.5 rounded-full shrink-0 ${VISIBILITY_BADGES[ev.visibility]}`}>
-                    {VISIBILITY_LABELS[ev.visibility]}
-                  </span>
-                </button>
-              ))
-            )}
-          </div>
+        ) : mode === "agenda" ? (
+          <AgendaView
+            days={range.days}
+            eventsByDay={eventsByDay}
+            clockFormat={appearance.clock_format}
+            onSelectEvent={openEditInspector}
+            onCreateOnDay={(d) => openCreateInspector(d)}
+          />
+        ) : mode === "year" ? (
+          <YearView
+            year={anchorDate.getFullYear()}
+            weekStartDay={appearance.week_start_day}
+            eventsByDay={eventsByDay}
+            onSelectDay={(d) => {
+              setAnchorDate(d);
+              setMode("day");
+            }}
+          />
+        ) : mode === "day" || mode === "3day" || mode === "work_week" || mode === "week" ? (
+          <TimeGridView
+            mode={mode}
+            days={range.days}
+            events={visibleEvents}
+            currentMember={currentMember}
+            appearance={appearance}
+            secondaryTimezone={secondaryTimezone}
+            onChangeSecondaryTimezone={handleChangeSecondaryTimezone}
+            onSelectEvent={openEditInspector}
+            onDragCreate={(start, end) => openCreateInspector(start, { start, end })}
+            onUpdateEventTime={handleUpdateEventTime}
+          />
         ) : (
           <div
+            data-view-mode={mode}
             className="bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-xl overflow-hidden"
             data-working-hours={`${appearance.working_hours_start}-${appearance.working_hours_end}`}
           >
@@ -481,7 +610,9 @@ export function CalendarView({
                       </span>
                     </div>
                     <div className="space-y-[var(--density-row-gap)]">
-                      {dayEvents.map((ev) => (
+                      {dayEvents.map((ev) => {
+                        const accent = ev.color || ev.calendar_color;
+                        return (
                         <button
                           key={`${ev.id}-${ev.start_at}`}
                           type="button"
@@ -489,12 +620,13 @@ export function CalendarView({
                             e.stopPropagation();
                             openEditInspector(ev);
                           }}
-                          style={ev.calendar_color ? { borderLeftColor: ev.calendar_color, borderLeftWidth: "3px" } : undefined}
+                          style={accent ? { borderLeftColor: accent, borderLeftWidth: "3px" } : undefined}
                           className={`w-full text-left text-xs px-1.5 py-0.5 rounded truncate block ${VISIBILITY_BADGES[ev.visibility]}`}
                         >
                           <span className="font-medium">{ev.title}</span>
                         </button>
-                      ))}
+                        );
+                      })}
                     </div>
                   </div>
                 );
@@ -511,6 +643,8 @@ export function CalendarView({
         calendars={calendars}
         editingEvent={editingEvent}
         initialDate={inspectorDate}
+        initialStart={inspectorRange?.start ?? null}
+        initialEnd={inspectorRange?.end ?? null}
         onSave={handleSaveEvent}
         onDelete={handleDeleteEvent}
       />

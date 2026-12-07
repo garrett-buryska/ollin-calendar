@@ -1,6 +1,6 @@
 export type EventVisibility = "private" | "household_view" | "household_edit";
-export type RecurrenceRule = "none" | "daily" | "weekly" | "monthly" | "yearly";
-export type CalendarMode = "month" | "week" | "day";
+export type RecurrenceScope = "this_event" | "this_and_following" | "all_events";
+export type CalendarMode = "day" | "3day" | "work_week" | "week" | "month" | "agenda" | "year";
 
 export interface Calendar {
   id: string;
@@ -32,16 +32,21 @@ export interface CalendarEvent {
   last_edited_by_name?: string;
   title: string;
   description: string;
+  location?: string;
+  meeting_url?: string;
+  color?: string;
   start_at: string;
   end_at: string;
+  occurrence_at?: string;
   series_start_at?: string;
   series_end_at?: string;
+  is_exception?: boolean;
   all_day: boolean;
   timezone: string;
   rsvp_status?: "pending" | "going" | "maybe" | "declined";
   visibility: EventVisibility;
   visibility_override?: EventVisibility | null;
-  recurrence?: RecurrenceRule;
+  rrule?: string;
   created_at: string;
   updated_at: string;
 }
@@ -64,12 +69,12 @@ export const VISIBILITY_BADGES: Record<EventVisibility, string> = {
   household_edit: "bg-emerald-50 text-emerald-800",
 };
 
-export const RECURRENCE_LABELS: Record<RecurrenceRule, string> = {
-  none: "Does not repeat",
-  daily: "Daily",
-  weekly: "Weekly",
-  monthly: "Monthly",
-  yearly: "Yearly",
+export const RRULE_FREQ_LABELS: Record<"" | "DAILY" | "WEEKLY" | "MONTHLY" | "YEARLY", string> = {
+  "": "Does not repeat",
+  DAILY: "Daily",
+  WEEKLY: "Weekly",
+  MONTHLY: "Monthly",
+  YEARLY: "Yearly",
 };
 
 export const CALENDAR_PALETTE = [
