@@ -15,6 +15,95 @@
   --font-sans: "Inter", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
 }
 
+[data-theme="midnight-obsidian"] {
+  --bg-canvas: #0b0d12;
+  --bg-surface: #131722;
+  --bg-elevated: #1c2230;
+  --border-subtle: #273043;
+  --text-primary: #f1f5f9;
+  --text-secondary: #cbd5e1;
+  --text-muted: #94a3b8;
+  --accent: #38bdf8;
+  --accent-soft: #0c4a6e;
+  --font-display: "Space Grotesk", "Inter", system-ui, sans-serif;
+  --font-sans: "Inter", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+[data-theme="nordic-mist"] {
+  --bg-canvas: #f3f6f8;
+  --bg-surface: #ffffff;
+  --bg-elevated: #e6edf2;
+  --border-subtle: #d0dce5;
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #64748b;
+  --accent: #0284c7;
+  --accent-soft: #e0f2fe;
+  --font-display: "Plus Jakarta Sans", "Inter", system-ui, sans-serif;
+  --font-sans: "Inter", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+[data-theme="warm-terracotta"] {
+  --bg-canvas: #fbf6f0;
+  --bg-surface: #fffaf4;
+  --bg-elevated: #f2e7da;
+  --border-subtle: #e4d3bf;
+  --text-primary: #29201b;
+  --text-secondary: #5c4b41;
+  --text-muted: #846f62;
+  --accent: #c2410c;
+  --accent-soft: #ffedd5;
+  --font-display: "Fraunces", "Georgia", serif;
+  --font-sans: "Inter", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+[data-theme="forest-study"] {
+  --bg-canvas: #0d1712;
+  --bg-surface: #13221a;
+  --bg-elevated: #1b2f24;
+  --border-subtle: #284435;
+  --text-primary: #ecfdf5;
+  --text-secondary: #a7f3d0;
+  --text-muted: #6ee7b7;
+  --accent: #34d399;
+  --accent-soft: #064e3b;
+  --font-display: "Newsreader", "Georgia", serif;
+  --font-sans: "Inter", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+[data-theme="high-contrast"] {
+  --bg-canvas: #000000;
+  --bg-surface: #0a0a0a;
+  --bg-elevated: #171717;
+  --border-subtle: #ffffff;
+  --text-primary: #ffffff;
+  --text-secondary: #f5f5f5;
+  --text-muted: #d4d4d4;
+  --accent: #facc15;
+  --accent-soft: #422006;
+  --font-display: system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-sans: system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+:root,
+[data-density="comfortable"] {
+  --density-cell-pad: 0.375rem;
+  --density-cell-min-h: 6rem;
+  --density-row-gap: 0.25rem;
+}
+
+[data-density="compact"] {
+  --density-cell-pad: 0.2rem;
+  --density-cell-min-h: 4.5rem;
+  --density-row-gap: 0.125rem;
+}
+
+[data-density="spacious"] {
+  --density-cell-pad: 0.625rem;
+  --density-cell-min-h: 7.75rem;
+  --density-row-gap: 0.375rem;
+}
+
 body {
   background-color: var(--bg-canvas);
   color: var(--text-primary);

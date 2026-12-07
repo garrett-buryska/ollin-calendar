@@ -68,6 +68,10 @@ func New(pool *pgxpool.Pool, coreClient *core.Client) http.Handler {
 	mux.HandleFunc("PUT /api/events/{id}", calendarHandler.Update)
 	mux.HandleFunc("DELETE /api/events/{id}", calendarHandler.Delete)
 
+	// Appearance Profile API
+	mux.HandleFunc("GET /api/appearance", calendarHandler.GetAppearance)
+	mux.HandleFunc("PUT /api/appearance", calendarHandler.UpdateAppearance)
+
 	// Embedded SPA static files.
 	distFS, err := fs.Sub(web.DistFS, "dist")
 	if err != nil {

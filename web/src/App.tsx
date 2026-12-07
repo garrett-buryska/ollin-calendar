@@ -1,5 +1,11 @@
-import { useEffect, useState } from "react";
+import { CSSProperties, useEffect, useState } from "react";
+import { AppearanceStudio } from "./components/AppearanceStudio";
 import { CalendarMember, CalendarView } from "./components/CalendarView";
+import {
+  AppearanceProfile,
+  DEFAULT_APPEARANCE_PROFILE,
+  getThemePolarity,
+} from "./types/appearance";
 
 export function resolveCoreOrigin(loc: Pick<Location, "protocol" | "hostname" | "port">): string {
   const host = loc.hostname.trim();
@@ -20,6 +26,10 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [studioOpen, setStudioOpen] = useState(false);
+  const [appearance, setAppearance] = useState<AppearanceProfile>(DEFAULT_APPEARANCE_PROFILE);
+  const [appearanceSaving, setAppearanceSaving] = useState(false);
+  const [appearanceError, setAppearanceError] = useState<string | null>(null);
   const coreOrigin = typeof window !== "undefined" ? resolveCoreOrigin(window.location) : "";
 
   useEffect(() => {
@@ -55,6 +65,17 @@ export function App() {
           const membersData = (await membersRes.json()) as { members: CalendarMember[] };
           setHouseholdCount(membersData.members?.length ?? null);
         }
+
+        const appearanceRes = await fetch("/api/appearance", {
+          credentials: "same-origin",
+          signal: controller.signal,
+        });
+        if (appearanceRes.ok) {
+          const appearanceData = (await appearanceRes.json()) as { appearance?: AppearanceProfile };
+          if (appearanceData.appearance) {
+            setAppearance(appearanceData.appearance);
+          }
+        }
       } catch (err) {
         if (err instanceof DOMException && err.name === "AbortError") return;
         setError(err instanceof Error ? err.message : "Failed to load identity");
@@ -88,8 +109,67 @@ export function App() {
     );
   }
 
+  async function handleAppearanceChange(patch: Partial<AppearanceProfile>) {
+    const next = { ...appearance, ...patch };
+    setAppearance(next);
+    setAppearanceError(null);
+
+    if (
+      patch.accent_color !== undefined &&
+      patch.accent_color !== "" &&
+      !/^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(patch.accent_color.trim())
+    ) {
+      return;
+    }
+
+    setAppearanceSaving(true);
+    try {
+      const res = await fetch("/api/appearance", {
+        method: "PUT",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          theme: next.theme,
+          accent_color: next.accent_color.trim(),
+          density: next.density,
+          clock_format: next.clock_format,
+          week_start_day: next.week_start_day,
+          working_hours_start: next.working_hours_start,
+          working_hours_end: next.working_hours_end,
+          dim_weekends: next.dim_weekends,
+          show_declined_events: next.show_declined_events,
+        }),
+      });
+      if (!res.ok) {
+        const body = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(body.error ?? "Failed to save appearance preferences");
+      }
+      const data = (await res.json()) as { appearance?: AppearanceProfile };
+      if (data.appearance) {
+        setAppearance(data.appearance);
+      }
+    } catch (err) {
+      setAppearanceError(err instanceof Error ? err.message : "Failed to save appearance preferences");
+    } finally {
+      setAppearanceSaving(false);
+    }
+  }
+
+  const validAccent = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(appearance.accent_color.trim())
+    ? appearance.accent_color.trim()
+    : "";
+  const rootStyle: CSSProperties | undefined = validAccent
+    ? ({ "--accent": validAccent } as CSSProperties)
+    : undefined;
+  const launcherTheme = getThemePolarity(appearance.theme);
+
   return (
-    <div className="min-h-screen flex flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)]" data-theme="chrono-editorial">
+    <div
+      className="min-h-screen flex flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)]"
+      data-theme={appearance.theme}
+      data-density={appearance.density}
+      style={rootStyle}
+    >
       <header className="bg-[var(--bg-surface)] border-b border-[var(--border-subtle)]">
         <div className="px-4 py-3 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3">
@@ -111,15 +191,30 @@ export function App() {
             )}
           </div>
           <div className="flex items-center gap-2 text-sm text-[var(--text-secondary)]">
+            <button
+              type="button"
+              onClick={() => setStudioOpen(true)}
+              className="px-2.5 py-1 text-xs font-medium border border-[var(--border-subtle)] rounded-md hover:bg-[var(--bg-elevated)] text-[var(--text-primary)]"
+            >
+              Appearance
+            </button>
             <span className="font-medium text-[var(--text-primary)]">{me.username}</span>
             <span className="text-xs px-2 py-0.5 rounded bg-[var(--bg-elevated)] text-[var(--text-secondary)] capitalize">
               {me.role}
             </span>
-            <ollin-app-launcher theme="light" core-url={coreOrigin || undefined} />
+            <ollin-app-launcher theme={launcherTheme} core-url={coreOrigin || undefined} />
           </div>
         </div>
       </header>
-      <CalendarView currentMember={me} sidebarOpen={sidebarOpen} />
+      <CalendarView currentMember={me} sidebarOpen={sidebarOpen} appearance={appearance} />
+      <AppearanceStudio
+        open={studioOpen}
+        onClose={() => setStudioOpen(false)}
+        profile={appearance}
+        onChange={handleAppearanceChange}
+        saving={appearanceSaving}
+        error={appearanceError}
+      />
     </div>
   );
 }

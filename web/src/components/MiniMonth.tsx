@@ -1,12 +1,17 @@
 import { useEffect, useMemo, useState } from "react";
+import { WeekStartDay, weekStartDayToIndex } from "../types/appearance";
 
 interface MiniMonthProps {
   anchorDate: Date;
   onSelectDate: (date: Date) => void;
+  weekStartDay?: WeekStartDay;
 }
 
-export function MiniMonth({ anchorDate, onSelectDate }: MiniMonthProps) {
+const MINI_WEEKDAYS = ["S", "M", "T", "W", "T", "F", "S"];
+
+export function MiniMonth({ anchorDate, onSelectDate, weekStartDay = "sunday" }: MiniMonthProps) {
   const [viewMonth, setViewMonth] = useState(() => new Date(anchorDate.getFullYear(), anchorDate.getMonth(), 1));
+  const startDayIdx = weekStartDayToIndex(weekStartDay);
 
   useEffect(() => {
     setViewMonth(new Date(anchorDate.getFullYear(), anchorDate.getMonth(), 1));
@@ -14,14 +19,20 @@ export function MiniMonth({ anchorDate, onSelectDate }: MiniMonthProps) {
 
   const cells = useMemo(() => {
     const first = new Date(viewMonth.getFullYear(), viewMonth.getMonth(), 1);
+    const offset = (first.getDay() - startDayIdx + 7) % 7;
     const start = new Date(first);
-    start.setDate(first.getDate() - first.getDay());
+    start.setDate(first.getDate() - offset);
     return Array.from({ length: 42 }, (_, idx) => {
       const d = new Date(start);
       d.setDate(start.getDate() + idx);
       return d;
     });
-  }, [viewMonth]);
+  }, [viewMonth, startDayIdx]);
+
+  const weekdayLabels = useMemo(
+    () => Array.from({ length: 7 }, (_, i) => MINI_WEEKDAYS[(startDayIdx + i) % 7]),
+    [startDayIdx],
+  );
 
   const monthLabel = viewMonth.toLocaleDateString(undefined, { month: "short", year: "numeric" });
   const todayKey = new Date().toDateString();
@@ -54,7 +65,7 @@ export function MiniMonth({ anchorDate, onSelectDate }: MiniMonthProps) {
       </div>
 
       <div className="grid grid-cols-7 text-center text-[10px] font-medium text-[var(--text-muted)]">
-        {["S", "M", "T", "W", "T", "F", "S"].map((d, i) => (
+        {weekdayLabels.map((d, i) => (
           <div key={i} className="py-0.5">
             {d}
           </div>

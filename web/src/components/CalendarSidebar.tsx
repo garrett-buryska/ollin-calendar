@@ -1,4 +1,5 @@
 import { FormEvent, useState } from "react";
+import { WeekStartDay } from "../types/appearance";
 import {
   CALENDAR_PALETTE,
   Calendar,
@@ -12,6 +13,7 @@ interface CalendarSidebarProps {
   currentMemberId: string;
   anchorDate: Date;
   onSelectDate: (date: Date) => void;
+  weekStartDay?: WeekStartDay;
   calendars: Calendar[];
   hiddenCalendarIds: Set<string>;
   onToggleCalendar: (cal: Calendar) => void;
@@ -55,6 +57,7 @@ export function CalendarSidebar({
   currentMemberId,
   anchorDate,
   onSelectDate,
+  weekStartDay = "sunday",
   calendars,
   hiddenCalendarIds,
   onToggleCalendar,
@@ -142,7 +145,7 @@ export function CalendarSidebar({
       aria-label="Calendar sidebar"
       className="fixed inset-y-0 left-0 top-[53px] z-20 md:static md:z-auto w-64 shrink-0 border-r border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 flex flex-col gap-6 shadow-lg md:shadow-none overflow-y-auto"
     >
-      <MiniMonth anchorDate={anchorDate} onSelectDate={onSelectDate} />
+      <MiniMonth anchorDate={anchorDate} onSelectDate={onSelectDate} weekStartDay={weekStartDay} />
 
       <section aria-label="Calendars" className="space-y-3">
         <div className="flex items-center justify-between">

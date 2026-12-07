@@ -333,4 +333,175 @@ describe("Ollin Calendar App", () => {
 
     expect(await screen.findByText("1:1 Review")).toBeInTheDocument();
   });
+
+  it("loads Appearance Profile, opens Appearance Studio, switches themes/settings, and syncs <ollin-app-launcher>", async () => {
+    let savedAppearance = {
+      member_id: alice.id,
+      theme: "midnight-obsidian",
+      accent_color: "",
+      density: "comfortable",
+      clock_format: "12h",
+      week_start_day: "sunday",
+      working_hours_start: "09:00",
+      working_hours_end: "17:00",
+      dim_weekends: true,
+      show_declined_events: true,
+    };
+
+    const today = new Date();
+    const startAt = new Date(today.getFullYear(), today.getMonth(), today.getDate(), 14, 30, 0);
+    const endAt = new Date(today.getFullYear(), today.getMonth(), today.getDate(), 15, 30, 0);
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+
+      if (url === "/api/me") {
+        return new Response(JSON.stringify({ member: alice }), { status: 200 });
+      }
+      if (url === "/api/members") {
+        return new Response(JSON.stringify({ members: [alice] }), { status: 200 });
+      }
+      if (url === "/api/appearance" && method === "GET") {
+        return new Response(JSON.stringify({ appearance: savedAppearance }), { status: 200 });
+      }
+      if (url === "/api/appearance" && method === "PUT") {
+        const body = JSON.parse(String(init?.body ?? "{}"));
+        savedAppearance = { ...savedAppearance, ...body };
+        return new Response(JSON.stringify({ appearance: savedAppearance }), { status: 200 });
+      }
+      if (url === "/api/calendars" && method === "GET") {
+        return new Response(
+          JSON.stringify({
+            calendars: [
+              {
+                id: "cal-1",
+                owner_id: alice.id,
+                owner_name: "alice",
+                name: "Personal",
+                color: "#1d4ed8",
+                visibility: "private",
+                sort_order: 0,
+                is_visible: true,
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.startsWith("/api/events") && method === "GET") {
+        return new Response(
+          JSON.stringify({
+            events: [
+              {
+                id: "evt-1",
+                calendar_id: "cal-1",
+                owner_id: alice.id,
+                owner_name: "alice",
+                title: "Afternoon Sync",
+                description: "",
+                start_at: startAt.toISOString(),
+                end_at: endAt.toISOString(),
+                all_day: false,
+                timezone: "UTC",
+                visibility: "private",
+                recurrence: "none",
+                created_at: new Date().toISOString(),
+                updated_at: new Date().toISOString(),
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ error: "not found" }), { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const user = userEvent.setup();
+    const { container } = render(<App />);
+
+    // Loaded profile applies dark theme and syncs <ollin-app-launcher theme="dark">.
+    await waitFor(() => {
+      const root = container.querySelector("[data-theme]");
+      expect(root).toHaveAttribute("data-theme", "midnight-obsidian");
+      expect(root).toHaveAttribute("data-density", "comfortable");
+    });
+    const launcher = container.querySelector("ollin-app-launcher");
+    expect(launcher).toHaveAttribute("theme", "dark");
+
+    // Open Appearance Studio.
+    await user.click(screen.getByRole("button", { name: "Appearance" }));
+    expect(await screen.findByRole("dialog", { name: "Appearance Studio" })).toBeInTheDocument();
+
+    // All 6 curated themes are listed.
+    for (const label of [
+      "Chrono Editorial",
+      "Midnight Obsidian",
+      "Nordic Mist",
+      "Warm Terracotta",
+      "Forest Study",
+      "High Contrast",
+    ]) {
+      expect(screen.getByRole("button", { name: new RegExp(label, "i") })).toBeInTheDocument();
+    }
+
+    // Switch to a light theme ("Warm Terracotta") -> launcher syncs to "light".
+    await user.click(screen.getByRole("button", { name: /Warm Terracotta/i }));
+    await waitFor(() => {
+      expect(container.querySelector("[data-theme]")).toHaveAttribute("data-theme", "warm-terracotta");
+      expect(container.querySelector("ollin-app-launcher")).toHaveAttribute("theme", "light");
+    });
+
+    // Switch to a dark theme ("Forest Study") -> launcher syncs to "dark".
+    await user.click(screen.getByRole("button", { name: /Forest Study/i }));
+    await waitFor(() => {
+      expect(container.querySelector("[data-theme]")).toHaveAttribute("data-theme", "forest-study");
+      expect(container.querySelector("ollin-app-launcher")).toHaveAttribute("theme", "dark");
+    });
+
+    // Change density, clock format, week start day, working hours, and toggles.
+    await user.selectOptions(screen.getByLabelText("UI density"), "compact");
+    await user.selectOptions(screen.getByLabelText("Clock format"), "24h");
+    await user.selectOptions(screen.getByLabelText("Week starts on"), "monday");
+    await user.clear(screen.getByLabelText("Custom accent hex"));
+    await user.type(screen.getByLabelText("Custom accent hex"), "#e11d48");
+
+    const dimWeekendsCheckbox = screen.getByLabelText("Dim weekends");
+    expect(dimWeekendsCheckbox).toBeChecked();
+    await user.click(dimWeekendsCheckbox);
+    expect(dimWeekendsCheckbox).not.toBeChecked();
+
+    const showDeclinedCheckbox = screen.getByLabelText("Show declined events");
+    expect(showDeclinedCheckbox).toBeChecked();
+    await user.click(showDeclinedCheckbox);
+    expect(showDeclinedCheckbox).not.toBeChecked();
+
+    // Close studio and verify live cockpit updates (density, accent, week start Mon, 24h day view).
+    await user.click(screen.getByRole("button", { name: "Close Appearance Studio" }));
+    const root = container.querySelector("[data-theme]") as HTMLElement;
+    expect(root).toHaveAttribute("data-density", "compact");
+    expect(root.style.getPropertyValue("--accent")).toBe("#e11d48");
+
+    // Month grid header starts with Mon when week_start_day is monday.
+    const dayHeaders = Array.from(container.querySelectorAll("[data-weekday-header]")).map((el) => el.textContent);
+    expect(dayHeaders[0]).toBe("Mon");
+
+    // Day view shows 24h time (14:30).
+    await user.click(screen.getByRole("button", { name: "Day" }));
+    expect(screen.getByText(/14:30/)).toBeInTheDocument();
+
+    // Verify PUT /api/appearance was called with updated preferences.
+    const putCalls = fetchMock.mock.calls.filter(
+      ([url, init]) => url === "/api/appearance" && init?.method === "PUT",
+    );
+    expect(putCalls.length).toBeGreaterThan(0);
+    const lastPutBody = JSON.parse(String(putCalls[putCalls.length - 1][1]?.body ?? "{}"));
+    expect(lastPutBody.theme).toBe("forest-study");
+    expect(lastPutBody.density).toBe("compact");
+    expect(lastPutBody.clock_format).toBe("24h");
+    expect(lastPutBody.week_start_day).toBe("monday");
+    expect(lastPutBody.dim_weekends).toBe(false);
+    expect(lastPutBody.show_declined_events).toBe(false);
+  });
 });
