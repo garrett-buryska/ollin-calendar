@@ -1190,4 +1190,273 @@ describe("Ollin Calendar App", () => {
       expect(String(delCall?.[0])).toContain(`occurrence_at=${encodeURIComponent(startISO)}`);
     });
   });
+
+  it("creates, edits, prioritizes, completes, and deletes Tasks in the left-rail Tasks inbox", async () => {
+    const tasks: Array<Record<string, unknown>> = [];
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+
+      if (url === "/api/me") {
+        return new Response(JSON.stringify({ member: alice }), { status: 200 });
+      }
+      if (url === "/api/members") {
+        return new Response(JSON.stringify({ members: [alice] }), { status: 200 });
+      }
+      if (url === "/api/calendars" && method === "GET") {
+        return new Response(
+          JSON.stringify({
+            calendars: [
+              {
+                id: "cal-1",
+                owner_id: alice.id,
+                owner_name: "alice",
+                name: "Personal",
+                color: "#1d4ed8",
+                visibility: "private",
+                sort_order: 0,
+                is_visible: true,
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.startsWith("/api/events") && method === "GET") {
+        return new Response(JSON.stringify({ events: [] }), { status: 200 });
+      }
+      if (url === "/api/tasks" && method === "GET") {
+        return new Response(JSON.stringify({ tasks }), { status: 200 });
+      }
+      if (url === "/api/tasks" && method === "POST") {
+        const body = JSON.parse(String(init?.body ?? "{}"));
+        const created = {
+          id: `task-${tasks.length + 1}`,
+          owner_id: alice.id,
+          title: body.title,
+          priority: body.priority ?? "medium",
+          due_date: body.due_date ?? null,
+          duration_minutes: body.duration_minutes ?? 30,
+          completed: false,
+          completed_at: null,
+          calendar_id: null,
+          scheduled_start: null,
+          scheduled_end: null,
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        };
+        tasks.push(created);
+        return new Response(JSON.stringify({ task: created }), { status: 201 });
+      }
+      if (url.startsWith("/api/tasks/") && method === "PUT") {
+        const id = url.split("/").pop();
+        const body = JSON.parse(String(init?.body ?? "{}"));
+        const idx = tasks.findIndex((t) => t.id === id);
+        if (idx === -1) return new Response(JSON.stringify({ error: "not found" }), { status: 404 });
+        const updated = {
+          ...tasks[idx],
+          ...body,
+          completed_at: body.completed ? new Date().toISOString() : body.completed === false ? null : tasks[idx].completed_at,
+          updated_at: new Date().toISOString(),
+        };
+        tasks[idx] = updated;
+        return new Response(JSON.stringify({ task: updated }), { status: 200 });
+      }
+      if (url.startsWith("/api/tasks/") && method === "DELETE") {
+        const id = url.split("/").pop();
+        const idx = tasks.findIndex((t) => t.id === id);
+        if (idx !== -1) tasks.splice(idx, 1);
+        return new Response(JSON.stringify({ deleted: true }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ error: "not found" }), { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    expect(await screen.findByText("Ollin Calendar")).toBeInTheDocument();
+
+    // Create a Task in the left-rail Tasks inbox.
+    await user.click(screen.getByRole("button", { name: "+ New Task" }));
+    await user.type(screen.getByLabelText("Task title"), "Review budget");
+    await user.selectOptions(screen.getByLabelText("Task priority"), "high");
+    await user.clear(screen.getByLabelText("Task duration"));
+    await user.type(screen.getByLabelText("Task duration"), "45");
+    await user.click(screen.getByRole("button", { name: "Create Task" }));
+
+    expect(await screen.findByText("Review budget")).toBeInTheDocument();
+    expect(screen.getByText("45m")).toBeInTheDocument();
+
+    // Edit the Task title and priority.
+    await user.click(screen.getByRole("button", { name: "Edit Review budget" }));
+    const editTitle = screen.getByLabelText("Task title");
+    await user.clear(editTitle);
+    await user.type(editTitle, "Finalize Q4 budget");
+    await user.selectOptions(screen.getByLabelText("Task priority"), "low");
+    await user.click(screen.getByRole("button", { name: "Save Task" }));
+
+    expect(await screen.findByText("Finalize Q4 budget")).toBeInTheDocument();
+
+    // Complete the Task from the rail.
+    const checkbox = screen.getByRole("checkbox", { name: "Complete Finalize Q4 budget" });
+    await user.click(checkbox);
+    await waitFor(() => {
+      expect(checkbox).toBeChecked();
+    });
+
+    // Delete the Task from the rail.
+    await user.click(screen.getByRole("button", { name: "Delete Finalize Q4 budget" }));
+    await waitFor(() => {
+      expect(screen.queryByText("Finalize Q4 budget")).not.toBeInTheDocument();
+    });
+  });
+
+  it("drags a Task from the rail onto the time grid to schedule a Time Block, drags/resizes it, and syncs completion", async () => {
+    const tasks: Array<Record<string, unknown>> = [
+      {
+        id: "task-1",
+        owner_id: alice.id,
+        title: "Write release notes",
+        priority: "high",
+        due_date: null,
+        duration_minutes: 45,
+        completed: false,
+        completed_at: null,
+        calendar_id: null,
+        scheduled_start: null,
+        scheduled_end: null,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      },
+    ];
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+
+      if (url === "/api/me") {
+        return new Response(JSON.stringify({ member: alice }), { status: 200 });
+      }
+      if (url === "/api/members") {
+        return new Response(JSON.stringify({ members: [alice] }), { status: 200 });
+      }
+      if (url === "/api/calendars" && method === "GET") {
+        return new Response(
+          JSON.stringify({
+            calendars: [
+              {
+                id: "cal-1",
+                owner_id: alice.id,
+                owner_name: "alice",
+                name: "Personal",
+                color: "#1d4ed8",
+                visibility: "private",
+                sort_order: 0,
+                is_visible: true,
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.startsWith("/api/events") && method === "GET") {
+        return new Response(JSON.stringify({ events: [] }), { status: 200 });
+      }
+      if (url === "/api/tasks" && method === "GET") {
+        return new Response(JSON.stringify({ tasks }), { status: 200 });
+      }
+      if (url.startsWith("/api/tasks/") && method === "PUT") {
+        const id = url.split("/").pop();
+        const body = JSON.parse(String(init?.body ?? "{}"));
+        const idx = tasks.findIndex((t) => t.id === id);
+        if (idx === -1) return new Response(JSON.stringify({ error: "not found" }), { status: 404 });
+        const updated = {
+          ...tasks[idx],
+          ...body,
+          calendar_color: body.calendar_id ? "#1d4ed8" : tasks[idx].calendar_color,
+          completed_at: body.completed ? new Date().toISOString() : body.completed === false ? null : tasks[idx].completed_at,
+          updated_at: new Date().toISOString(),
+        };
+        tasks[idx] = updated;
+        return new Response(JSON.stringify({ task: updated }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ error: "not found" }), { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    expect(await screen.findByText("Write release notes")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Day" }));
+
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const todayKey = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+    const dayCol = document.querySelector(`[data-day-column="${todayKey}"]`) as HTMLElement;
+    expect(dayCol).not.toBeNull();
+
+    const taskItem = document.querySelector('[data-task-id="task-1"]') as HTMLElement;
+    expect(taskItem).not.toBeNull();
+
+    // 1. Drag task from rail onto the time grid at 10:00 AM (480px).
+    fireEvent.dragStart(taskItem);
+    fireEvent.dragOver(dayCol, { clientX: 100, clientY: 480 });
+    fireEvent.drop(dayCol, { clientX: 100, clientY: 480 });
+
+    const timeBlock = await waitFor(() => {
+      const el = document.querySelector('[data-time-block-id="task-1"]') as HTMLElement;
+      expect(el).not.toBeNull();
+      return el;
+    });
+    expect(screen.getByText("Scheduled")).toBeInTheDocument();
+
+    const schedPut = fetchMock.mock.calls.find(([url, init]) => url === "/api/tasks/task-1" && init?.method === "PUT");
+    expect(schedPut).toBeDefined();
+    const schedBody = JSON.parse(String(schedPut?.[1]?.body));
+    const schedDuration = (new Date(schedBody.scheduled_end).getTime() - new Date(schedBody.scheduled_start).getTime()) / 60_000;
+    expect(schedDuration).toBe(45);
+
+    // 2. Resize the Time Block on the grid (+30m -> 75m total).
+    const resizeHandle = screen.getByTestId("resize-task-handle-task-1");
+    fireEvent.mouseDown(resizeHandle, { button: 0, clientX: 100, clientY: 516 });
+    fireEvent.mouseMove(window, { clientX: 100, clientY: 540 });
+    fireEvent.mouseUp(window);
+
+    await waitFor(() => {
+      const putCalls = fetchMock.mock.calls.filter(([url, init]) => url === "/api/tasks/task-1" && init?.method === "PUT");
+      expect(putCalls.length).toBeGreaterThanOrEqual(2);
+    });
+
+    // 3. Move the Time Block on the grid.
+    fireEvent.mouseDown(timeBlock, { button: 0, clientX: 100, clientY: 490 });
+    fireEvent.mouseMove(window, { clientX: 100, clientY: 586 });
+    fireEvent.mouseUp(window);
+
+    await waitFor(() => {
+      const putCalls = fetchMock.mock.calls.filter(([url, init]) => url === "/api/tasks/task-1" && init?.method === "PUT");
+      expect(putCalls.length).toBeGreaterThanOrEqual(3);
+    });
+
+    // 4. Complete the Task from the Time Block on the grid -> rail checkbox syncs immediately.
+    const gridCheckbox = screen.getByRole("checkbox", { name: "Complete time block Write release notes" });
+    const railCheckbox = screen.getByRole("checkbox", { name: "Complete Write release notes" });
+    expect(gridCheckbox).not.toBeChecked();
+    expect(railCheckbox).not.toBeChecked();
+
+    await user.click(gridCheckbox);
+    await waitFor(() => {
+      expect(gridCheckbox).toBeChecked();
+      expect(railCheckbox).toBeChecked();
+    });
+
+    // 5. Uncomplete from the rail -> Time Block checkbox syncs immediately.
+    await user.click(railCheckbox);
+    await waitFor(() => {
+      expect(gridCheckbox).not.toBeChecked();
+      expect(railCheckbox).not.toBeChecked();
+    });
+  });
 });

@@ -2,6 +2,32 @@ export type EventVisibility = "private" | "household_view" | "household_edit";
 export type RecurrenceScope = "this_event" | "this_and_following" | "all_events";
 export type CalendarMode = "day" | "3day" | "work_week" | "week" | "month" | "agenda" | "year";
 export type RSVPStatus = "pending" | "going" | "maybe" | "declined";
+export type TaskPriority = "low" | "medium" | "high";
+
+export interface CalendarTask {
+  id: string;
+  owner_id: string;
+  title: string;
+  priority: TaskPriority;
+  due_date: string | null;
+  duration_minutes: number;
+  completed: boolean;
+  completed_at: string | null;
+  calendar_id: string | null;
+  calendar_name?: string;
+  calendar_color?: string;
+  scheduled_start: string | null;
+  scheduled_end: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TaskInput {
+  title: string;
+  priority: TaskPriority;
+  due_date: string | null;
+  duration_minutes: number;
+}
 
 export interface EventRSVP {
   event_id: string;
@@ -102,6 +128,18 @@ export const RSVP_LABELS: Record<RSVPStatus, string> = {
   going: "Going",
   maybe: "Maybe",
   declined: "Declined",
+};
+
+export const TASK_PRIORITY_LABELS: Record<TaskPriority, string> = {
+  high: "High",
+  medium: "Medium",
+  low: "Low",
+};
+
+export const TASK_PRIORITY_BADGES: Record<TaskPriority, string> = {
+  high: "bg-rose-100 text-rose-800",
+  medium: "bg-amber-100 text-amber-800",
+  low: "bg-stone-100 text-stone-700",
 };
 
 export const CALENDAR_PALETTE = [

@@ -5,10 +5,13 @@ import {
   Calendar,
   CalendarInput,
   CalendarMember,
+  CalendarTask,
   EventVisibility,
+  TaskInput,
   VISIBILITY_LABELS,
 } from "../types/calendar";
 import { MiniMonth } from "./MiniMonth";
+import { TaskInbox } from "./TaskInbox";
 
 interface CalendarSidebarProps {
   currentMemberId: string;
@@ -27,6 +30,14 @@ interface CalendarSidebarProps {
   selectedAvailabilityMemberIds?: Set<string>;
   onToggleAvailabilityOverlay?: () => void;
   onToggleAvailabilityMember?: (memberId: string) => void;
+  tasks?: CalendarTask[];
+  onCreateTask?: (input: TaskInput) => Promise<void>;
+  onUpdateTask?: (id: string, input: TaskInput) => Promise<void>;
+  onToggleTaskComplete?: (task: CalendarTask) => Promise<void>;
+  onDeleteTask?: (id: string) => Promise<void>;
+  onUnscheduleTask?: (task: CalendarTask) => Promise<void>;
+  onStartTaskDrag?: (task: CalendarTask) => void;
+  onEndTaskDrag?: () => void;
 }
 
 function CalendarToggleLabel({
@@ -76,6 +87,14 @@ export function CalendarSidebar({
   selectedAvailabilityMemberIds,
   onToggleAvailabilityOverlay,
   onToggleAvailabilityMember,
+  tasks = [],
+  onCreateTask,
+  onUpdateTask,
+  onToggleTaskComplete,
+  onDeleteTask,
+  onUnscheduleTask,
+  onStartTaskDrag,
+  onEndTaskDrag,
 }: CalendarSidebarProps) {
   const [formOpen, setFormOpen] = useState(false);
   const [editingCalendar, setEditingCalendar] = useState<Calendar | null>(null);
@@ -362,6 +381,18 @@ export function CalendarSidebar({
             </ul>
           )}
         </section>
+      )}
+      {onCreateTask && onUpdateTask && onToggleTaskComplete && onDeleteTask && onUnscheduleTask && (
+        <TaskInbox
+          tasks={tasks}
+          onCreateTask={onCreateTask}
+          onUpdateTask={onUpdateTask}
+          onToggleTaskComplete={onToggleTaskComplete}
+          onDeleteTask={onDeleteTask}
+          onUnscheduleTask={onUnscheduleTask}
+          onStartTaskDrag={onStartTaskDrag}
+          onEndTaskDrag={onEndTaskDrag}
+        />
       )}
     </aside>
   );

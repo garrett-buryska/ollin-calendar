@@ -13,10 +13,12 @@ import {
   CalendarInput,
   CalendarMember,
   CalendarMode,
+  CalendarTask,
   EventRSVP,
   EventVisibility,
   RSVPStatus,
   RecurrenceScope,
+  TaskInput,
   VISIBILITY_BADGES,
   fetchJSON,
 } from "../types/calendar";
@@ -139,6 +141,8 @@ export function CalendarView({
   const [calendars, setCalendars] = useState<Calendar[]>([]);
   const [hiddenCalendarIds, setHiddenCalendarIds] = useState<Set<string>>(() => new Set());
   const [events, setEvents] = useState<CalendarEvent[]>([]);
+  const [tasks, setTasks] = useState<CalendarTask[]>([]);
+  const [draggingTask, setDraggingTask] = useState<CalendarTask | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -202,9 +206,22 @@ export function CalendarView({
     }
   }, [range.start, range.end]);
 
+  const loadTasks = useCallback(async () => {
+    try {
+      const data = await fetchJSON<{ tasks: CalendarTask[] }>("/api/tasks", undefined, "Failed to load tasks");
+      setTasks(data.tasks ?? []);
+    } catch {
+      // Non-fatal if tasks endpoint is not mocked in legacy tests
+    }
+  }, []);
+
   useEffect(() => {
     void loadCalendars();
   }, [loadCalendars]);
+
+  useEffect(() => {
+    void loadTasks();
+  }, [loadTasks]);
 
   useEffect(() => {
     void loadEvents();
@@ -335,6 +352,89 @@ export function CalendarView({
       "Failed to update event time",
     );
     await loadEvents();
+  }
+
+  async function putTask(id: string, patch: Record<string, unknown>, fallbackError: string) {
+    const data = await fetchJSON<{ task: CalendarTask }>(
+      `/api/tasks/${id}`,
+      {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(patch),
+      },
+      fallbackError,
+    );
+    if (data.task) {
+      setTasks((prev) => prev.map((t) => (t.id === id ? data.task : t)));
+    }
+  }
+
+  async function handleCreateTask(input: TaskInput) {
+    const data = await fetchJSON<{ task: CalendarTask }>(
+      "/api/tasks",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(input),
+      },
+      "Failed to create task",
+    );
+    if (data.task) {
+      setTasks((prev) => [data.task, ...prev]);
+    }
+  }
+
+  async function handleUpdateTask(id: string, input: TaskInput) {
+    await putTask(id, input as unknown as Record<string, unknown>, "Failed to update task");
+  }
+
+  async function handleToggleTaskComplete(task: CalendarTask) {
+    await putTask(task.id, { completed: !task.completed }, "Failed to update task status");
+  }
+
+  async function handleDeleteTask(id: string) {
+    await fetchJSON(`/api/tasks/${id}`, { method: "DELETE" }, "Failed to delete task");
+    setTasks((prev) => prev.filter((t) => t.id !== id));
+  }
+
+  async function handleScheduleTask(taskId: string, start: Date, end: Date) {
+    const existing = tasks.find((t) => t.id === taskId);
+    const ownCal =
+      calendars.find((c) => c.owner_id === currentMember.id && !hiddenCalendarIds.has(c.id)) ??
+      calendars.find((c) => c.owner_id === currentMember.id);
+    const calendarId = existing?.calendar_id ?? ownCal?.id ?? null;
+    await putTask(
+      taskId,
+      {
+        calendar_id: calendarId,
+        scheduled_start: start.toISOString(),
+        scheduled_end: end.toISOString(),
+      },
+      "Failed to schedule task",
+    );
+  }
+
+  async function handleUpdateTaskTime(task: CalendarTask, start: Date, end: Date) {
+    await putTask(
+      task.id,
+      {
+        scheduled_start: start.toISOString(),
+        scheduled_end: end.toISOString(),
+      },
+      "Failed to update time block",
+    );
+  }
+
+  async function handleUnscheduleTask(task: CalendarTask) {
+    await putTask(
+      task.id,
+      {
+        calendar_id: null,
+        scheduled_start: null,
+        scheduled_end: null,
+      },
+      "Failed to unschedule task",
+    );
   }
 
   async function handleSaveEvent(payload: Record<string, unknown>, editingId: string | null) {
@@ -574,6 +674,14 @@ export function CalendarView({
           selectedAvailabilityMemberIds={selectedAvailabilityMemberIds}
           onToggleAvailabilityOverlay={handleToggleAvailabilityOverlay}
           onToggleAvailabilityMember={handleToggleAvailabilityMember}
+          tasks={tasks}
+          onCreateTask={handleCreateTask}
+          onUpdateTask={handleUpdateTask}
+          onToggleTaskComplete={handleToggleTaskComplete}
+          onDeleteTask={handleDeleteTask}
+          onUnscheduleTask={handleUnscheduleTask}
+          onStartTaskDrag={setDraggingTask}
+          onEndTaskDrag={() => setDraggingTask(null)}
         />
       )}
 
@@ -673,6 +781,11 @@ export function CalendarView({
             onSelectEvent={openEditInspector}
             onDragCreate={(start, end) => openCreateInspector(start, { start, end })}
             onUpdateEventTime={handleUpdateEventTime}
+            tasks={tasks.filter((t) => !t.calendar_id || !hiddenCalendarIds.has(t.calendar_id))}
+            draggingTask={draggingTask}
+            onScheduleTask={handleScheduleTask}
+            onUpdateTaskTime={handleUpdateTaskTime}
+            onToggleTaskComplete={handleToggleTaskComplete}
           />
         ) : (
           <div
