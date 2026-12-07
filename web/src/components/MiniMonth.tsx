@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { WeekStartDay, weekStartDayToIndex } from "../types/appearance";
+import { WeekStartDay, rotateWeekdays, weekStartOffset } from "../types/appearance";
 
 interface MiniMonthProps {
   anchorDate: Date;
@@ -11,7 +11,6 @@ const MINI_WEEKDAYS = ["S", "M", "T", "W", "T", "F", "S"];
 
 export function MiniMonth({ anchorDate, onSelectDate, weekStartDay = "sunday" }: MiniMonthProps) {
   const [viewMonth, setViewMonth] = useState(() => new Date(anchorDate.getFullYear(), anchorDate.getMonth(), 1));
-  const startDayIdx = weekStartDayToIndex(weekStartDay);
 
   useEffect(() => {
     setViewMonth(new Date(anchorDate.getFullYear(), anchorDate.getMonth(), 1));
@@ -19,7 +18,7 @@ export function MiniMonth({ anchorDate, onSelectDate, weekStartDay = "sunday" }:
 
   const cells = useMemo(() => {
     const first = new Date(viewMonth.getFullYear(), viewMonth.getMonth(), 1);
-    const offset = (first.getDay() - startDayIdx + 7) % 7;
+    const offset = weekStartOffset(first, weekStartDay);
     const start = new Date(first);
     start.setDate(first.getDate() - offset);
     return Array.from({ length: 42 }, (_, idx) => {
@@ -27,11 +26,11 @@ export function MiniMonth({ anchorDate, onSelectDate, weekStartDay = "sunday" }:
       d.setDate(start.getDate() + idx);
       return d;
     });
-  }, [viewMonth, startDayIdx]);
+  }, [viewMonth, weekStartDay]);
 
   const weekdayLabels = useMemo(
-    () => Array.from({ length: 7 }, (_, i) => MINI_WEEKDAYS[(startDayIdx + i) % 7]),
-    [startDayIdx],
+    () => rotateWeekdays(MINI_WEEKDAYS, weekStartDay),
+    [weekStartDay],
   );
 
   const monthLabel = viewMonth.toLocaleDateString(undefined, { month: "short", year: "numeric" });

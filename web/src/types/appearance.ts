@@ -107,3 +107,20 @@ export function weekStartDayToIndex(day: WeekStartDay): number {
   if (day === "saturday") return 6;
   return 0;
 }
+
+export function weekStartOffset(date: Date, weekStartDay: WeekStartDay): number {
+  return (date.getDay() - weekStartDayToIndex(weekStartDay) + 7) % 7;
+}
+
+export function rotateWeekdays<T>(items: T[], weekStartDay: WeekStartDay): T[] {
+  const startIdx = weekStartDayToIndex(weekStartDay);
+  return Array.from({ length: items.length }, (_, i) => items[(startIdx + i) % items.length]);
+}
+
+const HEX_COLOR_RE = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
+
+export function normalizeAccentHex(value: string): string | null {
+  const trimmed = value.trim();
+  if (trimmed === "") return "";
+  return HEX_COLOR_RE.test(trimmed) ? trimmed : null;
+}

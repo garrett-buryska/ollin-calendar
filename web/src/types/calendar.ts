@@ -38,6 +38,7 @@ export interface CalendarEvent {
   series_end_at?: string;
   all_day: boolean;
   timezone: string;
+  rsvp_status?: "pending" | "going" | "maybe" | "declined";
   visibility: EventVisibility;
   visibility_override?: EventVisibility | null;
   recurrence?: RecurrenceRule;

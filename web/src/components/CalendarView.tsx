@@ -4,7 +4,8 @@ import {
   ClockFormat,
   DEFAULT_APPEARANCE_PROFILE,
   WeekStartDay,
-  weekStartDayToIndex,
+  rotateWeekdays,
+  weekStartOffset,
 } from "../types/appearance";
 import {
   Calendar,
@@ -56,22 +57,19 @@ function getVisibleRange(
   mode: CalendarMode,
   weekStartDay: WeekStartDay = "sunday",
 ): { start: Date; end: Date; days: Date[] } {
-  const startDayIdx = weekStartDayToIndex(weekStartDay);
   if (mode === "day") {
     const start = startOfDay(anchor);
     return { start, end: endOfDay(start), days: [start] };
   }
   if (mode === "week") {
     const base = startOfDay(anchor);
-    const offset = (base.getDay() - startDayIdx + 7) % 7;
-    const start = addDays(base, -offset);
+    const start = addDays(base, -weekStartOffset(base, weekStartDay));
     const days = Array.from({ length: 7 }, (_, i) => addDays(start, i));
     return { start, end: endOfDay(days[6]), days };
   }
 
   const firstOfMonth = new Date(anchor.getFullYear(), anchor.getMonth(), 1);
-  const offset = (firstOfMonth.getDay() - startDayIdx + 7) % 7;
-  const start = addDays(firstOfMonth, -offset);
+  const start = addDays(firstOfMonth, -weekStartOffset(firstOfMonth, weekStartDay));
   const days = Array.from({ length: 42 }, (_, i) => addDays(start, i));
   return { start, end: endOfDay(days[41]), days };
 }
@@ -122,10 +120,10 @@ export function CalendarView({
     () => getVisibleRange(anchorDate, mode, appearance.week_start_day),
     [anchorDate, mode, appearance.week_start_day],
   );
-  const weekdayHeaders = useMemo(() => {
-    const startIdx = weekStartDayToIndex(appearance.week_start_day);
-    return Array.from({ length: 7 }, (_, i) => WEEKDAY_NAMES[(startIdx + i) % 7]);
-  }, [appearance.week_start_day]);
+  const weekdayHeaders = useMemo(
+    () => rotateWeekdays(WEEKDAY_NAMES, appearance.week_start_day),
+    [appearance.week_start_day],
+  );
 
   const loadCalendars = useCallback(async () => {
     try {
@@ -175,7 +173,7 @@ export function CalendarView({
     () =>
       events.filter((ev) => {
         if (ev.calendar_id && hiddenCalendarIds.has(ev.calendar_id)) return false;
-        if (!appearance.show_declined_events && (ev as CalendarEvent & { rsvp_status?: string }).rsvp_status === "declined") {
+        if (!appearance.show_declined_events && ev.rsvp_status === "declined") {
           return false;
         }
         return true;
@@ -382,7 +380,7 @@ export function CalendarView({
             <button
               type="button"
               onClick={() => openCreateInspector()}
-              className="px-3.5 py-1.5 text-sm font-medium bg-stone-900 text-white rounded-lg hover:bg-stone-800"
+              className="px-3.5 py-1.5 text-sm font-medium bg-[var(--accent)] text-white rounded-lg hover:opacity-90"
             >
               + New Event
             </button>

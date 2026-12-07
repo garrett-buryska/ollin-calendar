@@ -5,6 +5,7 @@ import {
   AppearanceProfile,
   DEFAULT_APPEARANCE_PROFILE,
   getThemePolarity,
+  normalizeAccentHex,
 } from "./types/appearance";
 
 export function resolveCoreOrigin(loc: Pick<Location, "protocol" | "hostname" | "port">): string {
@@ -114,11 +115,7 @@ export function App() {
     setAppearance(next);
     setAppearanceError(null);
 
-    if (
-      patch.accent_color !== undefined &&
-      patch.accent_color !== "" &&
-      !/^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(patch.accent_color.trim())
-    ) {
+    if (patch.accent_color !== undefined && normalizeAccentHex(patch.accent_color) === null) {
       return;
     }
 
@@ -155,11 +152,12 @@ export function App() {
     }
   }
 
-  const validAccent = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(appearance.accent_color.trim())
-    ? appearance.accent_color.trim()
-    : "";
+  const validAccent = normalizeAccentHex(appearance.accent_color) || "";
   const rootStyle: CSSProperties | undefined = validAccent
-    ? ({ "--accent": validAccent } as CSSProperties)
+    ? ({
+        "--accent": validAccent,
+        "--accent-soft": `color-mix(in srgb, ${validAccent} 16%, transparent)`,
+      } as CSSProperties)
     : undefined;
   const launcherTheme = getThemePolarity(appearance.theme);
 

@@ -129,6 +129,19 @@ type updateAppearanceRequest struct {
 	ShowDeclinedEvents *bool   `json:"show_declined_events"`
 }
 
+func validateEnumField(w http.ResponseWriter, raw *string, allowed map[string]bool, field string, dest *string) bool {
+	if raw == nil {
+		return true
+	}
+	val := strings.TrimSpace(*raw)
+	if !allowed[val] {
+		httpx.WriteError(w, http.StatusBadRequest, "invalid "+field)
+		return false
+	}
+	*dest = val
+	return true
+}
+
 // UpdateAppearance validates and persists the authenticated Member's Appearance Profile.
 func (h *Handler) UpdateAppearance(w http.ResponseWriter, r *http.Request) {
 	member, ok := auth.RequireAuthenticated(w, r)
@@ -152,13 +165,11 @@ func (h *Handler) UpdateAppearance(w http.ResponseWriter, r *http.Request) {
 		profile = existing
 	}
 
-	if req.Theme != nil {
-		theme := strings.TrimSpace(*req.Theme)
-		if !validThemes[theme] {
-			httpx.WriteError(w, http.StatusBadRequest, "invalid theme")
-			return
-		}
-		profile.Theme = theme
+	if !validateEnumField(w, req.Theme, validThemes, "theme", &profile.Theme) ||
+		!validateEnumField(w, req.Density, validDensities, "density", &profile.Density) ||
+		!validateEnumField(w, req.ClockFormat, validClockFormats, "clock_format", &profile.ClockFormat) ||
+		!validateEnumField(w, req.WeekStartDay, validWeekStartDays, "week_start_day", &profile.WeekStartDay) {
+		return
 	}
 	if req.AccentColor != nil {
 		accent := strings.TrimSpace(*req.AccentColor)
@@ -167,30 +178,6 @@ func (h *Handler) UpdateAppearance(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		profile.AccentColor = accent
-	}
-	if req.Density != nil {
-		density := strings.TrimSpace(*req.Density)
-		if !validDensities[density] {
-			httpx.WriteError(w, http.StatusBadRequest, "invalid density")
-			return
-		}
-		profile.Density = density
-	}
-	if req.ClockFormat != nil {
-		cf := strings.TrimSpace(*req.ClockFormat)
-		if !validClockFormats[cf] {
-			httpx.WriteError(w, http.StatusBadRequest, "invalid clock_format")
-			return
-		}
-		profile.ClockFormat = cf
-	}
-	if req.WeekStartDay != nil {
-		wsd := strings.TrimSpace(*req.WeekStartDay)
-		if !validWeekStartDays[wsd] {
-			httpx.WriteError(w, http.StatusBadRequest, "invalid week_start_day")
-			return
-		}
-		profile.WeekStartDay = wsd
 	}
 	if req.WorkingHoursStart != nil {
 		start := strings.TrimSpace(*req.WorkingHoursStart)
