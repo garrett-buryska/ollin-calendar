@@ -64,7 +64,11 @@ export function TaskInbox({
       setError("Task title is required");
       return;
     }
-    const mins = Number.isFinite(durationMinutes) && durationMinutes > 0 ? Math.min(1440, Math.round(durationMinutes)) : 30;
+    if (!Number.isFinite(durationMinutes) || durationMinutes < 1 || durationMinutes > 1440) {
+      setError("Duration must be between 1 and 1440 minutes");
+      return;
+    }
+    const mins = Math.round(durationMinutes);
     setSaving(true);
     setError(null);
     try {
@@ -148,9 +152,8 @@ export function TaskInbox({
               <input
                 id="task-duration"
                 type="number"
-                min={5}
+                min={1}
                 max={1440}
-                step={5}
                 value={durationMinutes}
                 onChange={(e) => setDurationMinutes(Number(e.target.value))}
                 className="w-full px-2 py-1.5 text-xs bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-md"

@@ -162,6 +162,52 @@ func parseOptionalTimestamp(raw *string) (*time.Time, error) {
 	return &parsed, nil
 }
 
+func (h *Handler) resolveTaskSchedule(
+	ctx context.Context,
+	memberID string,
+	schedStart, schedEnd *time.Time,
+	calInput nullableString,
+	existingCalID *string,
+) (*string, error) {
+	if (schedStart == nil) != (schedEnd == nil) {
+		return nil, errors.New("scheduled_start and scheduled_end must both be set")
+	}
+	if schedStart != nil && !schedEnd.After(*schedStart) {
+		return nil, errors.New("scheduled_end must be after scheduled_start")
+	}
+	if schedStart == nil {
+		return nil, nil
+	}
+
+	calID := existingCalID
+	if calInput.Set {
+		if calInput.Value == nil || strings.TrimSpace(*calInput.Value) == "" {
+			calID = nil
+		} else {
+			trimmedCal := strings.TrimSpace(*calInput.Value)
+			if err := h.validateCalendarForTask(ctx, memberID, trimmedCal); err != nil {
+				return nil, err
+			}
+			calID = &trimmedCal
+		}
+	}
+	if calID == nil {
+		defCal, err := h.ensureDefaultCalendar(ctx, memberID)
+		if err != nil {
+			return nil, err
+		}
+		calID = &defCal.ID
+	}
+	return calID, nil
+}
+
+func validateTaskDuration(d int) error {
+	if d <= 0 || d > 1440 {
+		return errors.New("duration_minutes must be between 1 and 1440")
+	}
+	return nil
+}
+
 func (h *Handler) validateCalendarForTask(ctx context.Context, memberID, calID string) error {
 	if _, err := uuid.Parse(calID); err != nil {
 		return errors.New("invalid calendar_id")
@@ -268,8 +314,8 @@ func (h *Handler) CreateTask(w http.ResponseWriter, r *http.Request) {
 
 	duration := 30
 	if req.DurationMinutes != nil {
-		if *req.DurationMinutes <= 0 || *req.DurationMinutes > 1440 {
-			httpx.WriteError(w, http.StatusBadRequest, "duration_minutes must be between 1 and 1440")
+		if err := validateTaskDuration(*req.DurationMinutes); err != nil {
+			httpx.WriteError(w, http.StatusBadRequest, err.Error())
 			return
 		}
 		duration = *req.DurationMinutes
@@ -291,30 +337,10 @@ func (h *Handler) CreateTask(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, "invalid scheduled_end")
 		return
 	}
-	if (schedStart == nil) != (schedEnd == nil) {
-		httpx.WriteError(w, http.StatusBadRequest, "scheduled_start and scheduled_end must both be set")
+	calID, err := h.resolveTaskSchedule(r.Context(), member.ID, schedStart, schedEnd, req.CalendarID, nil)
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, err.Error())
 		return
-	}
-	if schedStart != nil && !schedEnd.After(*schedStart) {
-		httpx.WriteError(w, http.StatusBadRequest, "scheduled_end must be after scheduled_start")
-		return
-	}
-
-	var calID *string
-	if req.CalendarID.Set && req.CalendarID.Value != nil && strings.TrimSpace(*req.CalendarID.Value) != "" {
-		trimmedCal := strings.TrimSpace(*req.CalendarID.Value)
-		if err := h.validateCalendarForTask(r.Context(), member.ID, trimmedCal); err != nil {
-			httpx.WriteError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		calID = &trimmedCal
-	} else if schedStart != nil {
-		defCal, err := h.ensureDefaultCalendar(r.Context(), member.ID)
-		if err != nil {
-			httpx.WriteError(w, http.StatusInternalServerError, "database error")
-			return
-		}
-		calID = &defCal.ID
 	}
 
 	completed := req.Completed != nil && *req.Completed
@@ -382,8 +408,8 @@ func (h *Handler) UpdateTask(w http.ResponseWriter, r *http.Request) {
 
 	duration := existing.DurationMinutes
 	if req.DurationMinutes != nil {
-		if *req.DurationMinutes <= 0 || *req.DurationMinutes > 1440 {
-			httpx.WriteError(w, http.StatusBadRequest, "duration_minutes must be between 1 and 1440")
+		if err := validateTaskDuration(*req.DurationMinutes); err != nil {
+			httpx.WriteError(w, http.StatusBadRequest, err.Error())
 			return
 		}
 		duration = *req.DurationMinutes
@@ -436,40 +462,13 @@ func (h *Handler) UpdateTask(w http.ResponseWriter, r *http.Request) {
 		schedEnd = parsed
 	}
 
-	if (schedStart == nil) != (schedEnd == nil) {
-		httpx.WriteError(w, http.StatusBadRequest, "scheduled_start and scheduled_end must both be set")
-		return
-	}
-	if schedStart != nil && !schedEnd.After(*schedStart) {
-		httpx.WriteError(w, http.StatusBadRequest, "scheduled_end must be after scheduled_start")
+	calID, err := h.resolveTaskSchedule(r.Context(), member.ID, schedStart, schedEnd, req.CalendarID, existing.CalendarID)
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
-	calID := existing.CalendarID
-	if req.CalendarID.Set {
-		if req.CalendarID.Value == nil || strings.TrimSpace(*req.CalendarID.Value) == "" {
-			calID = nil
-		} else {
-			trimmedCal := strings.TrimSpace(*req.CalendarID.Value)
-			if err := h.validateCalendarForTask(r.Context(), member.ID, trimmedCal); err != nil {
-				httpx.WriteError(w, http.StatusBadRequest, err.Error())
-				return
-			}
-			calID = &trimmedCal
-		}
-	}
-	if schedStart == nil {
-		calID = nil
-	} else if calID == nil {
-		defCal, err := h.ensureDefaultCalendar(r.Context(), member.ID)
-		if err != nil {
-			httpx.WriteError(w, http.StatusInternalServerError, "database error")
-			return
-		}
-		calID = &defCal.ID
-	}
-
-	_, err := h.pool.Exec(r.Context(), `
+	_, err = h.pool.Exec(r.Context(), `
 		UPDATE tasks
 		SET title = $1,
 		    priority = $2,

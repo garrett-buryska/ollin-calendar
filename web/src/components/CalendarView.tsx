@@ -354,7 +354,7 @@ export function CalendarView({
     await loadEvents();
   }
 
-  async function putTask(id: string, patch: Record<string, unknown>, fallbackError: string) {
+  async function persistTaskUpdate(id: string, patch: Record<string, unknown>, fallbackError: string) {
     const data = await fetchJSON<{ task: CalendarTask }>(
       `/api/tasks/${id}`,
       {
@@ -385,16 +385,32 @@ export function CalendarView({
   }
 
   async function handleUpdateTask(id: string, input: TaskInput) {
-    await putTask(id, input as unknown as Record<string, unknown>, "Failed to update task");
+    const existing = tasks.find((t) => t.id === id);
+    const patch: Record<string, unknown> = { ...input };
+    if (existing?.scheduled_start) {
+      const nextEnd = new Date(new Date(existing.scheduled_start).getTime() + input.duration_minutes * 60_000);
+      patch.scheduled_end = nextEnd.toISOString();
+    }
+    await persistTaskUpdate(id, patch, "Failed to update task");
   }
 
   async function handleToggleTaskComplete(task: CalendarTask) {
-    await putTask(task.id, { completed: !task.completed }, "Failed to update task status");
+    try {
+      setError(null);
+      await persistTaskUpdate(task.id, { completed: !task.completed }, "Failed to update task status");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to update task status");
+    }
   }
 
   async function handleDeleteTask(id: string) {
-    await fetchJSON(`/api/tasks/${id}`, { method: "DELETE" }, "Failed to delete task");
-    setTasks((prev) => prev.filter((t) => t.id !== id));
+    try {
+      setError(null);
+      await fetchJSON(`/api/tasks/${id}`, { method: "DELETE" }, "Failed to delete task");
+      setTasks((prev) => prev.filter((t) => t.id !== id));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to delete task");
+    }
   }
 
   async function handleScheduleTask(taskId: string, start: Date, end: Date) {
@@ -403,38 +419,55 @@ export function CalendarView({
       calendars.find((c) => c.owner_id === currentMember.id && !hiddenCalendarIds.has(c.id)) ??
       calendars.find((c) => c.owner_id === currentMember.id);
     const calendarId = existing?.calendar_id ?? ownCal?.id ?? null;
-    await putTask(
-      taskId,
-      {
-        calendar_id: calendarId,
-        scheduled_start: start.toISOString(),
-        scheduled_end: end.toISOString(),
-      },
-      "Failed to schedule task",
-    );
+    try {
+      setError(null);
+      await persistTaskUpdate(
+        taskId,
+        {
+          calendar_id: calendarId,
+          scheduled_start: start.toISOString(),
+          scheduled_end: end.toISOString(),
+        },
+        "Failed to schedule task",
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to schedule task");
+    }
   }
 
   async function handleUpdateTaskTime(task: CalendarTask, start: Date, end: Date) {
-    await putTask(
-      task.id,
-      {
-        scheduled_start: start.toISOString(),
-        scheduled_end: end.toISOString(),
-      },
-      "Failed to update time block",
-    );
+    const durationMinutes = Math.max(1, Math.min(1440, Math.round((end.getTime() - start.getTime()) / 60_000)));
+    try {
+      setError(null);
+      await persistTaskUpdate(
+        task.id,
+        {
+          scheduled_start: start.toISOString(),
+          scheduled_end: end.toISOString(),
+          duration_minutes: durationMinutes,
+        },
+        "Failed to update time block",
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to update time block");
+    }
   }
 
   async function handleUnscheduleTask(task: CalendarTask) {
-    await putTask(
-      task.id,
-      {
-        calendar_id: null,
-        scheduled_start: null,
-        scheduled_end: null,
-      },
-      "Failed to unschedule task",
-    );
+    try {
+      setError(null);
+      await persistTaskUpdate(
+        task.id,
+        {
+          calendar_id: null,
+          scheduled_start: null,
+          scheduled_end: null,
+        },
+        "Failed to unschedule task",
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to unschedule task");
+    }
   }
 
   async function handleSaveEvent(payload: Record<string, unknown>, editingId: string | null) {
