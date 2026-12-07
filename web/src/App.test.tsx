@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import App, { resolveCoreOrigin } from "./App";
@@ -1457,6 +1457,144 @@ describe("Ollin Calendar App", () => {
     await waitFor(() => {
       expect(gridCheckbox).not.toBeChecked();
       expect(railCheckbox).not.toBeChecked();
+    });
+  });
+
+  it("exposes .ics Import (with target Calendar picker) and .ics Export in the top command bar and Cmd+K palette", async () => {
+    const today = new Date();
+    const y = today.getFullYear();
+    const m = String(today.getMonth() + 1).padStart(2, "0");
+    const d = String(today.getDate()).padStart(2, "0");
+    const importedEventStart = `${y}-${m}-${d}T15:00:00Z`;
+    const importedEventEnd = `${y}-${m}-${d}T16:00:00Z`;
+
+    let imported = false;
+    const exportUrls: string[] = [];
+
+    const createObjectURLMock = vi.fn(() => "blob:http://localhost/ics-export");
+    const revokeObjectURLMock = vi.fn();
+    vi.stubGlobal("URL", {
+      ...URL,
+      createObjectURL: createObjectURLMock,
+      revokeObjectURL: revokeObjectURLMock,
+    });
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+
+      if (url === "/api/me") return new Response(JSON.stringify({ member: alice }), { status: 200 });
+      if (url === "/api/members") return new Response(JSON.stringify({ members: [alice] }), { status: 200 });
+      if (url === "/api/appearance") {
+        return new Response(
+          JSON.stringify({
+            appearance: {
+              theme: "editorial-light",
+              accent_color: "#2563eb",
+              density: "comfortable",
+              week_start_day: "sunday",
+              clock_format: "12h",
+              working_hours_start: "09:00",
+              working_hours_end: "17:00",
+              show_declined_events: true,
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url === "/api/calendars" && method === "GET") {
+        return new Response(
+          JSON.stringify({
+            calendars: [
+              { id: "cal-personal", owner_id: alice.id, owner_name: "alice", name: "Personal", color: "#1d4ed8", visibility: "private", sort_order: 0, is_visible: true },
+              { id: "cal-work", owner_id: alice.id, owner_name: "alice", name: "Work", color: "#0f766e", visibility: "private", sort_order: 1, is_visible: true },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url === "/api/tasks" && method === "GET") {
+        return new Response(JSON.stringify({ tasks: [] }), { status: 200 });
+      }
+      if (url.startsWith("/api/events?") && method === "GET") {
+        return new Response(
+          JSON.stringify({
+            events: imported
+              ? [
+                  {
+                    id: "evt-ics-1",
+                    calendar_id: "cal-work",
+                    calendar_name: "Work",
+                    calendar_color: "#0f766e",
+                    owner_id: alice.id,
+                    title: "Imported Design Review",
+                    description: "",
+                    location: "Studio A",
+                    meeting_url: "",
+                    color: "",
+                    start_at: importedEventStart,
+                    end_at: importedEventEnd,
+                    all_day: false,
+                    timezone: "UTC",
+                    visibility: "private",
+                    visibility_override: null,
+                    rrule: "",
+                  },
+                ]
+              : [],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url === "/api/ics/import" && method === "POST") {
+        const form = init?.body as FormData;
+        expect(form.get("calendar_id")).toBe("cal-work");
+        const uploaded = form.get("file") as File;
+        expect(uploaded.name).toBe("schedule.ics");
+        imported = true;
+        return new Response(JSON.stringify({ calendar_id: "cal-work", imported_events: 1, imported_exceptions: 0 }), { status: 201 });
+      }
+      if (url.startsWith("/api/ics/export") && method === "GET") {
+        exportUrls.push(url);
+        return new Response("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR\r\n", {
+          status: 200,
+          headers: { "Content-Type": "text/calendar; charset=utf-8" },
+        });
+      }
+      return new Response(JSON.stringify({ error: "not found" }), { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    expect(await screen.findByText("Ollin Calendar")).toBeInTheDocument();
+
+    // 1. Open .ics Import from the top command bar, pick target Calendar, and upload .ics file.
+    await user.click(screen.getByRole("button", { name: "Import .ics" }));
+    const targetSelect = await screen.findByLabelText("Target calendar");
+    await user.selectOptions(targetSelect, "cal-work");
+
+    const fileInput = screen.getByLabelText("Select .ics file") as HTMLInputElement;
+    const icsFile = new File(["BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n"], "schedule.ics", { type: "text/calendar" });
+    await user.upload(fileInput, icsFile);
+
+    const importDialog = screen.getByRole("dialog", { name: "Import .ics file" });
+    await user.click(within(importDialog).getByRole("button", { name: "Import .ics" }));
+    expect(await screen.findByText("Imported Design Review")).toBeInTheDocument();
+
+    // 2. Open Cmd+K Command Palette and trigger Export .ics.
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    const paletteSearch = await screen.findByLabelText("Command palette search");
+    await user.type(paletteSearch, "Export");
+    await user.click(screen.getByRole("button", { name: /Export \.ics file/i }));
+
+    const exportSelect = await screen.findByLabelText("Export calendar");
+    await user.selectOptions(exportSelect, "cal-work");
+    await user.click(screen.getByRole("button", { name: "Download .ics" }));
+
+    await waitFor(() => {
+      expect(exportUrls).toContain("/api/ics/export?calendar_id=cal-work");
     });
   });
 });

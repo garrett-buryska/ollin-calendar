@@ -85,6 +85,10 @@ func New(pool *pgxpool.Pool, coreClient *core.Client) http.Handler {
 	mux.HandleFunc("PUT /api/tasks/{id}", calendarHandler.UpdateTask)
 	mux.HandleFunc("DELETE /api/tasks/{id}", calendarHandler.DeleteTask)
 
+	// Local .ics Import & Export API
+	mux.HandleFunc("GET /api/ics/export", calendarHandler.ExportICS)
+	mux.HandleFunc("POST /api/ics/import", calendarHandler.ImportICS)
+
 	// Embedded SPA static files.
 	distFS, err := fs.Sub(web.DistFS, "dist")
 	if err != nil {

@@ -25,7 +25,9 @@ import {
 import { pad2, toLocalDateInput } from "../utils/date";
 import { AgendaView } from "./AgendaView";
 import { CalendarSidebar } from "./CalendarSidebar";
+import { CommandPalette, CommandPaletteItem } from "./CommandPalette";
 import { EventInspector } from "./EventInspector";
+import { IcsModalMode, IcsTransferModal } from "./IcsTransferModal";
 import { TimeGridView } from "./TimeGridView";
 import { YearView } from "./YearView";
 
@@ -153,6 +155,8 @@ export function CalendarView({
   const [availabilityOverlayOn, setAvailabilityOverlayOn] = useState(false);
   const [selectedAvailabilityMemberIds, setSelectedAvailabilityMemberIds] = useState<Set<string>>(() => new Set());
   const [busyBlocks, setBusyBlocks] = useState<BusyBlock[]>([]);
+  const [icsModalMode, setIcsModalMode] = useState<IcsModalMode>(null);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [secondaryTimezone, setSecondaryTimezone] = useState<string>(() => {
     try {
       return window.localStorage.getItem("ollin-calendar-secondary-tz") ?? "";
@@ -632,6 +636,11 @@ export function CalendarView({
 
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setCommandPaletteOpen((open) => !open);
+        return;
+      }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       const target = e.target as HTMLElement | null;
       if (
@@ -671,6 +680,50 @@ export function CalendarView({
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [anchorDate, shiftAnchor]);
+
+  const commandPaletteItems = useMemo<CommandPaletteItem[]>(
+    () => [
+      {
+        id: "ics-import",
+        section: "Calendar",
+        label: "Import .ics file…",
+        keywords: "ics import upload icalendar",
+        onSelect: () => setIcsModalMode("import"),
+      },
+      {
+        id: "ics-export",
+        section: "Calendar",
+        label: "Export .ics file…",
+        keywords: "ics export download icalendar",
+        onSelect: () => setIcsModalMode("export"),
+      },
+      {
+        id: "new-event",
+        section: "Event",
+        label: "New Event",
+        shortcut: "C",
+        keywords: "create add event",
+        onSelect: () => openCreateInspector(),
+      },
+      {
+        id: "go-today",
+        section: "Navigate",
+        label: "Go to Today",
+        shortcut: "T",
+        keywords: "today current date",
+        onSelect: () => setAnchorDate(new Date()),
+      },
+      ...VIEW_MODES.map((m) => ({
+        id: `view-${m.id}`,
+        section: "View",
+        label: `Switch to ${m.label} view`,
+        shortcut: m.shortcut,
+        keywords: `view ${m.label}`,
+        onSelect: () => setMode(m.id),
+      })),
+    ],
+    [openCreateInspector],
+  );
 
   const headerLabel = useMemo(() => {
     if (mode === "day") {
@@ -763,6 +816,29 @@ export function CalendarView({
                 </button>
               ))}
             </div>
+            <button
+              type="button"
+              onClick={() => setIcsModalMode("import")}
+              className="px-2.5 py-1.5 text-xs font-medium border border-[var(--border-subtle)] rounded-lg hover:bg-[var(--bg-elevated)] text-[var(--text-primary)]"
+            >
+              Import .ics
+            </button>
+            <button
+              type="button"
+              onClick={() => setIcsModalMode("export")}
+              className="px-2.5 py-1.5 text-xs font-medium border border-[var(--border-subtle)] rounded-lg hover:bg-[var(--bg-elevated)] text-[var(--text-primary)]"
+            >
+              Export .ics
+            </button>
+            <button
+              type="button"
+              onClick={() => setCommandPaletteOpen(true)}
+              aria-label="Open command palette"
+              title="Command Palette (⌘K)"
+              className="px-2.5 py-1.5 text-xs font-mono border border-[var(--border-subtle)] rounded-lg hover:bg-[var(--bg-elevated)] text-[var(--text-secondary)]"
+            >
+              ⌘K
+            </button>
             <button
               type="button"
               onClick={() => openCreateInspector()}
@@ -912,6 +988,21 @@ export function CalendarView({
         onInviteMember={handleInviteMember}
         onUninviteMember={handleUninviteMember}
         onUpdateRSVP={handleUpdateRSVP}
+      />
+
+      <IcsTransferModal
+        mode={icsModalMode}
+        currentMemberId={currentMember.id}
+        calendars={calendars}
+        hiddenCalendarIds={hiddenCalendarIds}
+        onClose={() => setIcsModalMode(null)}
+        onImported={loadEvents}
+      />
+
+      <CommandPalette
+        open={commandPaletteOpen}
+        onClose={() => setCommandPaletteOpen(false)}
+        items={commandPaletteItems}
       />
     </div>
   );
