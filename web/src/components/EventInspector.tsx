@@ -5,11 +5,21 @@ import {
   CalendarEvent,
   CalendarMember,
   EventVisibility,
-  RECURRENCE_LABELS,
-  RecurrenceRule,
+  RRULE_FREQ_LABELS,
+  RecurrenceScope,
   VISIBILITY_LABELS,
 } from "../types/calendar";
 import { toLocalDateInput, toLocalDateTimeInput, toUTCDateInput } from "../utils/date";
+import {
+  MonthlyMode,
+  RRuleConfig,
+  RRuleEndType,
+  RRuleFreq,
+  WEEKDAY_CODES,
+  buildRRuleFromConfig,
+  formatOrdinalWeekdayLabel,
+  parseRRuleToConfig,
+} from "../utils/rrule";
 
 interface EventInspectorProps {
   open: boolean;
@@ -21,7 +31,7 @@ interface EventInspectorProps {
   initialStart?: Date | null;
   initialEnd?: Date | null;
   onSave: (payload: Record<string, unknown>, editingId: string | null) => Promise<void>;
-  onDelete: (id: string) => Promise<void>;
+  onDelete: (id: string, scope?: RecurrenceScope, occurrenceAt?: string) => Promise<void>;
 }
 
 const COMMON_TIMEZONES = [
@@ -81,13 +91,15 @@ export function EventInspector({
   const [endValue, setEndValue] = useState("");
   const [timezone, setTimezone] = useState(getLocalTimezone);
   const [visibilityOverride, setVisibilityOverride] = useState<"" | EventVisibility>("");
-  const [recurrence, setRecurrence] = useState<RecurrenceRule>("none");
+  const [rruleConfig, setRRuleConfig] = useState<RRuleConfig>(() => parseRRuleToConfig("", initialDate));
+  const [pendingScopeAction, setPendingScopeAction] = useState<"edit" | "delete" | null>(null);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
     setFormError(null);
+    setPendingScopeAction(null);
     if (editingEvent) {
       setCalendarId(editingEvent.calendar_id ?? writableCalendars[0]?.id ?? "");
       setTitle(editingEvent.title);
@@ -96,13 +108,13 @@ export function EventInspector({
       setMeetingUrl(editingEvent.meeting_url ?? "");
       setColorOverride(editingEvent.color ?? "");
       setAllDay(editingEvent.all_day);
-      const start = new Date(editingEvent.series_start_at ?? editingEvent.start_at);
-      const end = new Date(editingEvent.series_end_at ?? editingEvent.end_at);
+      const start = new Date(editingEvent.start_at);
+      const end = new Date(editingEvent.end_at);
       setStartValue(editingEvent.all_day ? toUTCDateInput(start) : toLocalDateTimeInput(start));
       setEndValue(editingEvent.all_day ? toUTCDateInput(end) : toLocalDateTimeInput(end));
       setTimezone(editingEvent.timezone || getLocalTimezone());
       setVisibilityOverride(editingEvent.visibility_override ?? "");
-      setRecurrence(editingEvent.recurrence ?? "none");
+      setRRuleConfig(parseRRuleToConfig(editingEvent.rrule, start));
     } else {
       const defaultCal = writableCalendars[0];
       setCalendarId(defaultCal?.id ?? "");
@@ -120,7 +132,7 @@ export function EventInspector({
       setEndValue(toLocalDateTimeInput(e));
       setTimezone(getLocalTimezone());
       setVisibilityOverride("");
-      setRecurrence("none");
+      setRRuleConfig(parseRRuleToConfig("", s));
     }
   }, [open, editingEvent, initialDate, initialStart, initialEnd, writableCalendars]);
 
@@ -152,34 +164,44 @@ export function EventInspector({
     }
   }
 
-  async function handleSubmit(e: FormEvent) {
-    e.preventDefault();
+  function buildSavePayload(scope?: RecurrenceScope): Record<string, unknown> {
+    const startISO = allDay
+      ? new Date(`${startValue.slice(0, 10)}T00:00:00Z`).toISOString()
+      : new Date(startValue).toISOString();
+    const endISO = allDay
+      ? new Date(`${endValue.slice(0, 10)}T23:59:59Z`).toISOString()
+      : new Date(endValue).toISOString();
+    const refDate = new Date(startISO);
+    const rruleStr = buildRRuleFromConfig(rruleConfig, refDate);
+
+    const payload: Record<string, unknown> = {
+      calendar_id: calendarId || undefined,
+      title: title.trim(),
+      description: description.trim(),
+      location: location.trim(),
+      meeting_url: meetingUrl.trim(),
+      color: colorOverride.trim(),
+      start_at: startISO,
+      end_at: endISO,
+      all_day: allDay,
+      timezone,
+      visibility: effectiveVisibility,
+      visibility_override: visibilityOverride === "" ? null : visibilityOverride,
+      rrule: rruleStr,
+    };
+    if (scope && editingEvent) {
+      payload.scope = scope;
+      payload.occurrence_at = editingEvent.occurrence_at ?? editingEvent.start_at;
+    }
+    return payload;
+  }
+
+  async function executeSave(scope?: RecurrenceScope) {
     setFormError(null);
     setSaving(true);
     try {
-      const startISO = allDay
-        ? new Date(`${startValue.slice(0, 10)}T00:00:00Z`).toISOString()
-        : new Date(startValue).toISOString();
-      const endISO = allDay
-        ? new Date(`${endValue.slice(0, 10)}T23:59:59Z`).toISOString()
-        : new Date(endValue).toISOString();
-
-      const payload: Record<string, unknown> = {
-        calendar_id: calendarId || undefined,
-        title: title.trim(),
-        description: description.trim(),
-        location: location.trim(),
-        meeting_url: meetingUrl.trim(),
-        color: colorOverride.trim(),
-        start_at: startISO,
-        end_at: endISO,
-        all_day: allDay,
-        timezone,
-        visibility: effectiveVisibility,
-        visibility_override: visibilityOverride === "" ? null : visibilityOverride,
-        recurrence,
-      };
-      await onSave(payload, editingEvent?.id ?? null);
+      await onSave(buildSavePayload(scope), editingEvent?.id ?? null);
+      setPendingScopeAction(null);
       onClose();
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "Failed to save event");
@@ -188,18 +210,38 @@ export function EventInspector({
     }
   }
 
-  async function handleDelete() {
+  async function handleSubmit(e: FormEvent) {
+    e.preventDefault();
+    if (editingEvent && editingEvent.rrule) {
+      setPendingScopeAction("edit");
+      return;
+    }
+    await executeSave();
+  }
+
+  async function executeDelete(scope?: RecurrenceScope) {
     if (!editingEvent) return;
     setFormError(null);
     setSaving(true);
     try {
-      await onDelete(editingEvent.id);
+      const occAt = editingEvent.occurrence_at ?? editingEvent.start_at;
+      await onDelete(editingEvent.id, scope, scope ? occAt : undefined);
+      setPendingScopeAction(null);
       onClose();
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "Failed to delete event");
     } finally {
       setSaving(false);
     }
+  }
+
+  async function handleDelete() {
+    if (!editingEvent) return;
+    if (editingEvent.rrule) {
+      setPendingScopeAction("delete");
+      return;
+    }
+    await executeDelete();
   }
 
   return (
@@ -425,11 +467,11 @@ export function EventInspector({
             <select
               id="event-recurrence"
               disabled={!canEditSelected}
-              value={recurrence}
-              onChange={(e) => setRecurrence(e.target.value as RecurrenceRule)}
+              value={rruleConfig.freq}
+              onChange={(e) => setRRuleConfig((prev) => ({ ...prev, freq: e.target.value as RRuleFreq }))}
               className="w-full px-3 py-2 text-sm bg-[var(--bg-canvas)] border border-[var(--border-subtle)] rounded-lg disabled:bg-stone-100"
             >
-              {Object.entries(RECURRENCE_LABELS).map(([val, label]) => (
+              {Object.entries(RRULE_FREQ_LABELS).map(([val, label]) => (
                 <option key={val} value={val}>
                   {label}
                 </option>
@@ -437,6 +479,137 @@ export function EventInspector({
             </select>
           </div>
         </div>
+
+        {rruleConfig.freq !== "" && (
+          <div className="p-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-3">
+            <div className="flex items-center gap-2">
+              <label htmlFor="rrule-interval" className="text-xs font-medium text-[var(--text-secondary)]">
+                Repeat every
+              </label>
+              <input
+                id="rrule-interval"
+                type="number"
+                min={1}
+                max={99}
+                disabled={!canEditSelected}
+                value={rruleConfig.interval}
+                onChange={(e) =>
+                  setRRuleConfig((prev) => ({ ...prev, interval: Math.max(1, parseInt(e.target.value, 10) || 1) }))
+                }
+                className="w-16 px-2 py-1 text-sm bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded"
+              />
+              <span className="text-xs text-[var(--text-secondary)]">
+                {rruleConfig.freq === "DAILY"
+                  ? "day(s)"
+                  : rruleConfig.freq === "WEEKLY"
+                    ? "week(s)"
+                    : rruleConfig.freq === "MONTHLY"
+                      ? "month(s)"
+                      : "year(s)"}
+              </span>
+            </div>
+
+            {rruleConfig.freq === "WEEKLY" && (
+              <div>
+                <span className="block text-xs font-medium text-[var(--text-secondary)] mb-1">Repeat on</span>
+                <div className="flex flex-wrap gap-1">
+                  {WEEKDAY_CODES.map((code) => {
+                    const active = rruleConfig.byDay.includes(code);
+                    return (
+                      <button
+                        key={code}
+                        type="button"
+                        disabled={!canEditSelected}
+                        onClick={() =>
+                          setRRuleConfig((prev) => ({
+                            ...prev,
+                            byDay: active ? prev.byDay.filter((d) => d !== code) : [...prev.byDay, code],
+                          }))
+                        }
+                        aria-pressed={active}
+                        className={`px-2 py-1 text-xs rounded border ${
+                          active
+                            ? "bg-stone-900 text-white border-stone-900"
+                            : "bg-[var(--bg-surface)] text-[var(--text-secondary)] border-[var(--border-subtle)]"
+                        }`}
+                      >
+                        {code}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {rruleConfig.freq === "MONTHLY" && (
+              <div>
+                <label htmlFor="rrule-monthly-mode" className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+                  Monthly on
+                </label>
+                <select
+                  id="rrule-monthly-mode"
+                  disabled={!canEditSelected}
+                  value={rruleConfig.monthlyMode}
+                  onChange={(e) => setRRuleConfig((prev) => ({ ...prev, monthlyMode: e.target.value as MonthlyMode }))}
+                  className="w-full px-2.5 py-1.5 text-sm bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded"
+                >
+                  <option value="monthday">Same day of month</option>
+                  <option value="weekday">
+                    {formatOrdinalWeekdayLabel(startValue ? new Date(startValue) : initialDate)}
+                  </option>
+                </select>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center gap-2">
+              <label htmlFor="rrule-ends" className="text-xs font-medium text-[var(--text-secondary)]">
+                Ends
+              </label>
+              <select
+                id="rrule-ends"
+                disabled={!canEditSelected}
+                value={rruleConfig.endType}
+                onChange={(e) => setRRuleConfig((prev) => ({ ...prev, endType: e.target.value as RRuleEndType }))}
+                className="px-2.5 py-1 text-sm bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded"
+              >
+                <option value="never">Never</option>
+                <option value="count">After</option>
+                <option value="until">On date</option>
+              </select>
+
+              {rruleConfig.endType === "count" && (
+                <div className="flex items-center gap-1.5">
+                  <input
+                    id="rrule-count"
+                    aria-label="Occurrences"
+                    type="number"
+                    min={1}
+                    max={999}
+                    disabled={!canEditSelected}
+                    value={rruleConfig.count}
+                    onChange={(e) =>
+                      setRRuleConfig((prev) => ({ ...prev, count: Math.max(1, parseInt(e.target.value, 10) || 1) }))
+                    }
+                    className="w-16 px-2 py-1 text-sm bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded"
+                  />
+                  <span className="text-xs text-[var(--text-secondary)]">occurrences</span>
+                </div>
+              )}
+
+              {rruleConfig.endType === "until" && (
+                <input
+                  id="rrule-until"
+                  aria-label="End date"
+                  type="date"
+                  disabled={!canEditSelected}
+                  value={rruleConfig.untilDate}
+                  onChange={(e) => setRRuleConfig((prev) => ({ ...prev, untilDate: e.target.value }))}
+                  className="px-2 py-1 text-sm bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded"
+                />
+              )}
+            </div>
+          </div>
+        )}
 
         <div>
           <label htmlFor="event-visibility" className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
@@ -470,6 +643,60 @@ export function EventInspector({
             placeholder="Optional notes"
           />
         </div>
+
+        {pendingScopeAction && (
+          <div
+            role="dialog"
+            aria-label={pendingScopeAction === "edit" ? "Edit recurring event" : "Delete recurring event"}
+            className="p-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] space-y-2"
+          >
+            <p className="text-sm font-medium text-[var(--text-primary)]">
+              {pendingScopeAction === "edit" ? "Edit recurring event" : "Delete recurring event"}
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() =>
+                  pendingScopeAction === "edit" ? executeSave("this_event") : executeDelete("this_event")
+                }
+                className="px-3 py-1.5 text-xs font-medium border border-[var(--border-subtle)] bg-[var(--bg-surface)] rounded-lg hover:bg-[var(--bg-canvas)]"
+              >
+                This event
+              </button>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() =>
+                  pendingScopeAction === "edit"
+                    ? executeSave("this_and_following")
+                    : executeDelete("this_and_following")
+                }
+                className="px-3 py-1.5 text-xs font-medium border border-[var(--border-subtle)] bg-[var(--bg-surface)] rounded-lg hover:bg-[var(--bg-canvas)]"
+              >
+                This and following
+              </button>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() =>
+                  pendingScopeAction === "edit" ? executeSave("all_events") : executeDelete("all_events")
+                }
+                className="px-3 py-1.5 text-xs font-medium bg-stone-900 text-white rounded-lg hover:bg-stone-800"
+              >
+                All events
+              </button>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => setPendingScopeAction(null)}
+                className="px-2.5 py-1.5 text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
 
         <div className="pt-2 flex items-center justify-between gap-2">
           {editingEvent && canChangeVisibilityOrDelete ? (

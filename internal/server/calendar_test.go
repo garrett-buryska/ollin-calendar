@@ -180,13 +180,13 @@ func TestEventsCRUDAndVisibility(t *testing.T) {
 			OwnerName        string `json:"owner_name"`
 			LastEditedByName string `json:"last_edited_by_name"`
 			Visibility       string `json:"visibility"`
-			Recurrence       string `json:"recurrence"`
+			RRule            string `json:"rrule"`
 		} `json:"event"`
 	}
 	if err := json.NewDecoder(createRec.Body).Decode(&created); err != nil {
 		t.Fatalf("decode created event: %v", err)
 	}
-	if created.Event.OwnerID != aliceID || created.Event.OwnerName != "alice" || created.Event.Visibility != "private" || created.Event.Recurrence != "none" {
+	if created.Event.OwnerID != aliceID || created.Event.OwnerName != "alice" || created.Event.Visibility != "private" || created.Event.RRule != "" {
 		t.Fatalf("unexpected created event: %+v", created.Event)
 	}
 
@@ -296,7 +296,7 @@ func TestRecurringEventsAndMonthEndClamping(t *testing.T) {
 		"end_at":     "2026-01-31T23:59:59Z",
 		"all_day":    true,
 		"timezone":   "UTC",
-		"recurrence": "monthly",
+		"rrule":      "FREQ=MONTHLY",
 		"visibility": "household_view",
 	}, memberHeaders(aliceID, "alice", "member"))
 	if rec.Code != http.StatusCreated {
@@ -629,5 +629,301 @@ func TestEventRichFieldsAndValidation(t *testing.T) {
 	}, memberHeaders(aliceID, "alice", "member"))
 	if badColorRec.Code != http.StatusBadRequest {
 		t.Fatalf("POST invalid color status = %d, want 400", badColorRec.Code)
+	}
+}
+
+func TestRRULEExpansion(t *testing.T) {
+	pool := openTestDB(t)
+	fc := newFakeCore(t, "test-app-token")
+	h := server.New(pool, core.NewClient(fc.server.URL, "test-app-token"))
+
+	// Invalid RRULE is rejected with 400.
+	badRec := doRequest(t, h, http.MethodPost, "/api/events", map[string]any{
+		"title":    "Bad Rule",
+		"start_at": "2026-03-02T09:00:00Z",
+		"end_at":   "2026-03-02T10:00:00Z",
+		"rrule":    "FREQ=HOURLY;BOGUS=1",
+	}, memberHeaders(aliceID, "alice", "member"))
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("POST invalid rrule status = %d, want 400", badRec.Code)
+	}
+
+	// 1. WEEKLY with INTERVAL=2, BYDAY=MO,WE, COUNT=4 starting Mon 2026-03-02.
+	// Expected occurrences: Mar 2 (Mo), Mar 4 (We), Mar 16 (Mo), Mar 18 (We).
+	weeklyRec := doRequest(t, h, http.MethodPost, "/api/events", map[string]any{
+		"title":    "Biweekly Standup",
+		"start_at": "2026-03-02T15:00:00Z",
+		"end_at":   "2026-03-02T15:30:00Z",
+		"timezone": "America/Chicago",
+		"rrule":    "FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE;COUNT=4",
+	}, memberHeaders(aliceID, "alice", "member"))
+	if weeklyRec.Code != http.StatusCreated {
+		t.Fatalf("create weekly rrule status = %d, want 201: %s", weeklyRec.Code, weeklyRec.Body.String())
+	}
+
+	// 2. MONTHLY ordinal weekday: 2nd Tuesday (BYDAY=2TU), COUNT=3 starting Tue 2026-03-10.
+	// Expected: Mar 10, Apr 14, May 12.
+	monthlyRec := doRequest(t, h, http.MethodPost, "/api/events", map[string]any{
+		"title":    "2nd Tuesday Sync",
+		"start_at": "2026-03-10T10:00:00Z",
+		"end_at":   "2026-03-10T11:00:00Z",
+		"timezone": "UTC",
+		"rrule":    "FREQ=MONTHLY;BYDAY=2TU;COUNT=3",
+	}, memberHeaders(aliceID, "alice", "member"))
+	if monthlyRec.Code != http.StatusCreated {
+		t.Fatalf("create monthly ordinal rrule status = %d, want 201: %s", monthlyRec.Code, monthlyRec.Body.String())
+	}
+
+	// 3. DAILY with INTERVAL=2, UNTIL=20260306T235959Z starting 2026-03-01.
+	// Expected: Mar 1, Mar 3, Mar 5.
+	dailyRec := doRequest(t, h, http.MethodPost, "/api/events", map[string]any{
+		"title":    "Every Other Day",
+		"start_at": "2026-03-01T08:00:00Z",
+		"end_at":   "2026-03-01T08:30:00Z",
+		"timezone": "UTC",
+		"rrule":    "FREQ=DAILY;INTERVAL=2;UNTIL=20260306T235959Z",
+	}, memberHeaders(aliceID, "alice", "member"))
+	if dailyRec.Code != http.StatusCreated {
+		t.Fatalf("create daily rrule status = %d, want 201: %s", dailyRec.Code, dailyRec.Body.String())
+	}
+
+	listRec := doRequest(t, h, http.MethodGet, "/api/events?start=2026-03-01T00:00:00Z&end=2026-06-01T00:00:00Z", nil, memberHeaders(aliceID, "alice", "member"))
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("list events status = %d, want 200: %s", listRec.Code, listRec.Body.String())
+	}
+	var resp struct {
+		Events []struct {
+			Title   string `json:"title"`
+			StartAt string `json:"start_at"`
+			RRule   string `json:"rrule"`
+		} `json:"events"`
+	}
+	if err := json.NewDecoder(listRec.Body).Decode(&resp); err != nil {
+		t.Fatalf("decode list: %v", err)
+	}
+
+	byTitle := map[string][]string{}
+	for _, ev := range resp.Events {
+		byTitle[ev.Title] = append(byTitle[ev.Title], ev.StartAt)
+	}
+
+	// Note: America/Chicago transitions from CST (-06:00) to CDT (-05:00) on 2026-03-08,
+	// so 09:00 CST (15:00Z) becomes 09:00 CDT (14:00Z) after DST!
+	wantWeekly := []string{
+		"2026-03-02T15:00:00Z",
+		"2026-03-04T15:00:00Z",
+		"2026-03-16T14:00:00Z",
+		"2026-03-18T14:00:00Z",
+	}
+	if got := byTitle["Biweekly Standup"]; len(got) != len(wantWeekly) {
+		t.Fatalf("Biweekly Standup occurrences = %v, want %v", got, wantWeekly)
+	} else {
+		for i := range wantWeekly {
+			if got[i] != wantWeekly[i] {
+				t.Fatalf("Biweekly Standup[%d] = %s, want %s", i, got[i], wantWeekly[i])
+			}
+		}
+	}
+
+	wantMonthly := []string{
+		"2026-03-10T10:00:00Z",
+		"2026-04-14T10:00:00Z",
+		"2026-05-12T10:00:00Z",
+	}
+	if got := byTitle["2nd Tuesday Sync"]; len(got) != len(wantMonthly) {
+		t.Fatalf("2nd Tuesday Sync occurrences = %v, want %v", got, wantMonthly)
+	} else {
+		for i := range wantMonthly {
+			if got[i] != wantMonthly[i] {
+				t.Fatalf("2nd Tuesday Sync[%d] = %s, want %s", i, got[i], wantMonthly[i])
+			}
+		}
+	}
+
+	wantDaily := []string{
+		"2026-03-01T08:00:00Z",
+		"2026-03-03T08:00:00Z",
+		"2026-03-05T08:00:00Z",
+	}
+	if got := byTitle["Every Other Day"]; len(got) != len(wantDaily) {
+		t.Fatalf("Every Other Day occurrences = %v, want %v", got, wantDaily)
+	} else {
+		for i := range wantDaily {
+			if got[i] != wantDaily[i] {
+				t.Fatalf("Every Other Day[%d] = %s, want %s", i, got[i], wantDaily[i])
+			}
+		}
+	}
+}
+
+func TestSingleOccurrenceExceptions(t *testing.T) {
+	pool := openTestDB(t)
+	fc := newFakeCore(t, "test-app-token")
+	h := server.New(pool, core.NewClient(fc.server.URL, "test-app-token"))
+
+	createRec := doRequest(t, h, http.MethodPost, "/api/events", map[string]any{
+		"title":      "Weekly Standup",
+		"start_at":   "2026-04-06T09:00:00Z",
+		"end_at":     "2026-04-06T10:00:00Z",
+		"timezone":   "UTC",
+		"rrule":      "FREQ=WEEKLY;COUNT=4",
+		"visibility": "household_edit",
+	}, memberHeaders(aliceID, "alice", "member"))
+	if createRec.Code != http.StatusCreated {
+		t.Fatalf("create recurring event status = %d, want 201: %s", createRec.Code, createRec.Body.String())
+	}
+	var created struct {
+		Event struct {
+			ID string `json:"id"`
+		} `json:"event"`
+	}
+	_ = json.NewDecoder(createRec.Body).Decode(&created)
+
+	// Override 2nd occurrence (2026-04-13) with scope=this_event.
+	editRec := doRequest(t, h, http.MethodPut, "/api/events/"+created.Event.ID, map[string]any{
+		"title":         "Special Standup",
+		"start_at":      "2026-04-13T11:00:00Z",
+		"end_at":        "2026-04-13T12:00:00Z",
+		"timezone":      "UTC",
+		"scope":         "this_event",
+		"occurrence_at": "2026-04-13T09:00:00Z",
+	}, memberHeaders(aliceID, "alice", "member"))
+	if editRec.Code != http.StatusOK {
+		t.Fatalf("edit this_event status = %d, want 200: %s", editRec.Code, editRec.Body.String())
+	}
+
+	// Cancel 3rd occurrence (2026-04-20) with scope=this_event.
+	delRec := doRequest(t, h, http.MethodDelete, "/api/events/"+created.Event.ID+"?scope=this_event&occurrence_at=2026-04-20T09:00:00Z", nil, memberHeaders(aliceID, "alice", "member"))
+	if delRec.Code != http.StatusOK {
+		t.Fatalf("delete this_event status = %d, want 200: %s", delRec.Code, delRec.Body.String())
+	}
+
+	listRec := doRequest(t, h, http.MethodGet, "/api/events?start=2026-04-01T00:00:00Z&end=2026-05-01T00:00:00Z", nil, memberHeaders(aliceID, "alice", "member"))
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("list events status = %d, want 200: %s", listRec.Code, listRec.Body.String())
+	}
+	var resp struct {
+		Events []struct {
+			Title        string  `json:"title"`
+			StartAt      string  `json:"start_at"`
+			EndAt        string  `json:"end_at"`
+			OccurrenceAt *string `json:"occurrence_at"`
+			IsException  bool    `json:"is_exception"`
+		} `json:"events"`
+	}
+	_ = json.NewDecoder(listRec.Body).Decode(&resp)
+
+	if len(resp.Events) != 3 {
+		t.Fatalf("len(events) = %d, want 3: %+v", len(resp.Events), resp.Events)
+	}
+	if resp.Events[0].Title != "Weekly Standup" || resp.Events[0].StartAt != "2026-04-06T09:00:00Z" || resp.Events[0].IsException {
+		t.Fatalf("event[0] = %+v", resp.Events[0])
+	}
+	if resp.Events[1].Title != "Special Standup" || resp.Events[1].StartAt != "2026-04-13T11:00:00Z" || !resp.Events[1].IsException {
+		t.Fatalf("event[1] = %+v", resp.Events[1])
+	}
+	if resp.Events[1].OccurrenceAt == nil || *resp.Events[1].OccurrenceAt != "2026-04-13T09:00:00Z" {
+		t.Fatalf("event[1].OccurrenceAt = %v, want 2026-04-13T09:00:00Z", resp.Events[1].OccurrenceAt)
+	}
+	if resp.Events[2].Title != "Weekly Standup" || resp.Events[2].StartAt != "2026-04-27T09:00:00Z" || resp.Events[2].IsException {
+		t.Fatalf("event[2] = %+v", resp.Events[2])
+	}
+}
+
+func TestSeriesSplittingAndAllEvents(t *testing.T) {
+	pool := openTestDB(t)
+	fc := newFakeCore(t, "test-app-token")
+	h := server.New(pool, core.NewClient(fc.server.URL, "test-app-token"))
+
+	createRec := doRequest(t, h, http.MethodPost, "/api/events", map[string]any{
+		"title":    "Old Standup",
+		"start_at": "2026-05-04T09:00:00Z",
+		"end_at":   "2026-05-04T09:30:00Z",
+		"timezone": "UTC",
+		"rrule":    "FREQ=WEEKLY;COUNT=5",
+	}, memberHeaders(aliceID, "alice", "member"))
+	if createRec.Code != http.StatusCreated {
+		t.Fatalf("create recurring event status = %d, want 201: %s", createRec.Code, createRec.Body.String())
+	}
+	var created struct {
+		Event struct {
+			ID string `json:"id"`
+		} `json:"event"`
+	}
+	_ = json.NewDecoder(createRec.Body).Decode(&created)
+
+	// Split at 3rd occurrence (2026-05-18) with scope=this_and_following.
+	splitRec := doRequest(t, h, http.MethodPut, "/api/events/"+created.Event.ID, map[string]any{
+		"title":         "New Standup",
+		"start_at":      "2026-05-18T10:00:00Z",
+		"end_at":        "2026-05-18T11:00:00Z",
+		"timezone":      "UTC",
+		"rrule":         "FREQ=WEEKLY;COUNT=3",
+		"scope":         "this_and_following",
+		"occurrence_at": "2026-05-18T09:00:00Z",
+	}, memberHeaders(aliceID, "alice", "member"))
+	if splitRec.Code != http.StatusOK {
+		t.Fatalf("split series status = %d, want 200: %s", splitRec.Code, splitRec.Body.String())
+	}
+	var splitResp struct {
+		Event struct {
+			ID string `json:"id"`
+		} `json:"event"`
+	}
+	_ = json.NewDecoder(splitRec.Body).Decode(&splitResp)
+	if splitResp.Event.ID == "" || splitResp.Event.ID == created.Event.ID {
+		t.Fatalf("expected new series ID after split, got %q (orig %q)", splitResp.Event.ID, created.Event.ID)
+	}
+
+	listRec := doRequest(t, h, http.MethodGet, "/api/events?start=2026-05-01T00:00:00Z&end=2026-06-15T00:00:00Z", nil, memberHeaders(aliceID, "alice", "member"))
+	var listResp struct {
+		Events []struct {
+			ID      string `json:"id"`
+			Title   string `json:"title"`
+			StartAt string `json:"start_at"`
+		} `json:"events"`
+	}
+	_ = json.NewDecoder(listRec.Body).Decode(&listResp)
+	if len(listResp.Events) != 5 {
+		t.Fatalf("len(events) after split = %d, want 5: %+v", len(listResp.Events), listResp.Events)
+	}
+	if listResp.Events[0].Title != "Old Standup" || listResp.Events[1].Title != "Old Standup" {
+		t.Fatalf("expected first 2 to be Old Standup: %+v", listResp.Events[:2])
+	}
+	if listResp.Events[2].Title != "New Standup" || listResp.Events[2].StartAt != "2026-05-18T10:00:00Z" ||
+		listResp.Events[3].Title != "New Standup" || listResp.Events[4].Title != "New Standup" {
+		t.Fatalf("expected last 3 to be New Standup: %+v", listResp.Events[2:])
+	}
+
+	// Delete New Standup from 2026-05-25 onwards with scope=this_and_following.
+	delFollowRec := doRequest(t, h, http.MethodDelete, "/api/events/"+splitResp.Event.ID+"?scope=this_and_following&occurrence_at=2026-05-25T10:00:00Z", nil, memberHeaders(aliceID, "alice", "member"))
+	if delFollowRec.Code != http.StatusOK {
+		t.Fatalf("delete this_and_following status = %d, want 200: %s", delFollowRec.Code, delFollowRec.Body.String())
+	}
+
+	listAfterDel := doRequest(t, h, http.MethodGet, "/api/events?start=2026-05-01T00:00:00Z&end=2026-06-15T00:00:00Z", nil, memberHeaders(aliceID, "alice", "member"))
+	listResp.Events = nil
+	_ = json.NewDecoder(listAfterDel.Body).Decode(&listResp)
+	if len(listResp.Events) != 3 {
+		t.Fatalf("len(events) after this_and_following delete = %d, want 3: %+v", len(listResp.Events), listResp.Events)
+	}
+
+	// Edit Old Standup with scope=all_events.
+	editAllRec := doRequest(t, h, http.MethodPut, "/api/events/"+created.Event.ID, map[string]any{
+		"title":    "Renamed Old Standup",
+		"start_at": "2026-05-04T09:00:00Z",
+		"end_at":   "2026-05-04T09:30:00Z",
+		"timezone": "UTC",
+		"scope":    "all_events",
+	}, memberHeaders(aliceID, "alice", "member"))
+	if editAllRec.Code != http.StatusOK {
+		t.Fatalf("edit all_events status = %d, want 200: %s", editAllRec.Code, editAllRec.Body.String())
+	}
+
+	listAfterAll := doRequest(t, h, http.MethodGet, "/api/events?start=2026-05-01T00:00:00Z&end=2026-06-15T00:00:00Z", nil, memberHeaders(aliceID, "alice", "member"))
+	listResp.Events = nil
+	_ = json.NewDecoder(listAfterAll.Body).Decode(&listResp)
+	if len(listResp.Events) != 3 || listResp.Events[0].Title != "Renamed Old Standup" || listResp.Events[1].Title != "Renamed Old Standup" {
+		t.Fatalf("expected Renamed Old Standup for first 2 events: %+v", listResp.Events)
 	}
 }

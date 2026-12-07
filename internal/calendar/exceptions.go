@@ -1,0 +1,356 @@
+package calendar
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+const (
+	ScopeThisEvent         = "this_event"
+	ScopeThisAndFollowing  = "this_and_following"
+	ScopeAllEvents         = "all_events"
+)
+
+type eventException struct {
+	ID           string
+	EventID      string
+	OccurrenceAt time.Time
+	Cancelled    bool
+	CalendarID   *string
+	Title        *string
+	Description  *string
+	Location     *string
+	MeetingURL   *string
+	Color        *string
+	StartAt      *time.Time
+	EndAt        *time.Time
+	AllDay       *bool
+	Timezone     *string
+	Visibility   *string
+	LastEditedBy *string
+}
+
+func normalizeScopeAndOccurrence(r *http.Request, bodyScope string, bodyOcc *time.Time) (string, *time.Time, error) {
+	scope := strings.TrimSpace(bodyScope)
+	if scope == "" {
+		scope = strings.TrimSpace(r.URL.Query().Get("scope"))
+	}
+	if scope == "" {
+		scope = ScopeAllEvents
+	}
+	switch scope {
+	case ScopeThisEvent, ScopeThisAndFollowing, ScopeAllEvents:
+	default:
+		return "", nil, fmt.Errorf("invalid scope")
+	}
+
+	occ := bodyOcc
+	if occ == nil {
+		if raw := strings.TrimSpace(r.URL.Query().Get("occurrence_at")); raw != "" {
+			t, err := time.Parse(time.RFC3339, raw)
+			if err != nil {
+				return "", nil, fmt.Errorf("invalid occurrence_at")
+			}
+			u := t.UTC()
+			occ = &u
+		}
+	} else {
+		u := occ.UTC()
+		occ = &u
+	}
+
+	if (scope == ScopeThisEvent || scope == ScopeThisAndFollowing) && occ == nil {
+		return "", nil, fmt.Errorf("occurrence_at is required for %s", scope)
+	}
+	return scope, occ, nil
+}
+
+func (h *Handler) loadExceptionsForEvents(ctx context.Context, eventIDs []string) (map[string][]eventException, error) {
+	out := make(map[string][]eventException)
+	if len(eventIDs) == 0 {
+		return out, nil
+	}
+	rows, err := h.pool.Query(ctx, `
+		SELECT id::text, event_id::text, occurrence_at, cancelled, calendar_id::text,
+		       title, description, location, meeting_url, color,
+		       start_at, end_at, all_day, timezone, visibility, last_edited_by::text
+		FROM event_exceptions
+		WHERE event_id = ANY($1::uuid[])`, eventIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var ex eventException
+		if err := rows.Scan(
+			&ex.ID, &ex.EventID, &ex.OccurrenceAt, &ex.Cancelled, &ex.CalendarID,
+			&ex.Title, &ex.Description, &ex.Location, &ex.MeetingURL, &ex.Color,
+			&ex.StartAt, &ex.EndAt, &ex.AllDay, &ex.Timezone, &ex.Visibility, &ex.LastEditedBy,
+		); err != nil {
+			return nil, err
+		}
+		ex.OccurrenceAt = ex.OccurrenceAt.UTC()
+		if ex.StartAt != nil {
+			u := ex.StartAt.UTC()
+			ex.StartAt = &u
+		}
+		if ex.EndAt != nil {
+			u := ex.EndAt.UTC()
+			ex.EndAt = &u
+		}
+		out[ex.EventID] = append(out[ex.EventID], ex)
+	}
+	return out, rows.Err()
+}
+
+func applyException(ev Event, ex eventException) Event {
+	occAt := ex.OccurrenceAt.UTC()
+	ev.OccurrenceAt = &occAt
+	ev.IsException = true
+	if ex.CalendarID != nil {
+		ev.CalendarID = *ex.CalendarID
+	}
+	if ex.Title != nil {
+		ev.Title = *ex.Title
+	}
+	if ex.Description != nil {
+		ev.Description = *ex.Description
+	}
+	if ex.Location != nil {
+		ev.Location = *ex.Location
+	}
+	if ex.MeetingURL != nil {
+		ev.MeetingURL = *ex.MeetingURL
+	}
+	if ex.Color != nil {
+		ev.Color = *ex.Color
+	}
+	if ex.StartAt != nil {
+		ev.StartAt = *ex.StartAt
+	}
+	if ex.EndAt != nil {
+		ev.EndAt = *ex.EndAt
+	}
+	if ex.AllDay != nil {
+		ev.AllDay = *ex.AllDay
+	}
+	if ex.Timezone != nil {
+		ev.Timezone = *ex.Timezone
+	}
+	if ex.Visibility != nil {
+		ev.Visibility = Visibility(*ex.Visibility)
+	}
+	if ex.LastEditedBy != nil {
+		ev.LastEditedBy = *ex.LastEditedBy
+	}
+	return ev
+}
+
+func expandRecurringEventWithExceptions(ev Event, exs []eventException, rangeStart, rangeEnd time.Time) []Event {
+	parsed, err := ParseRRule(ev.RRule)
+	if err != nil || parsed.Freq == "" {
+		return []Event{ev}
+	}
+
+	loc := time.UTC
+	if !ev.AllDay {
+		if loaded, err := time.LoadLocation(ev.Timezone); err == nil {
+			loc = loaded
+		}
+	}
+
+	exByTime := make(map[int64]eventException, len(exs))
+	for _, ex := range exs {
+		exByTime[ex.OccurrenceAt.UTC().Unix()] = ex
+	}
+
+	duration := ev.EndAt.Sub(ev.StartAt)
+	seriesStart := ev.StartAt.UTC()
+	seriesEnd := ev.EndAt.UTC()
+
+	// Expand slightly wider than [rangeStart, rangeEnd] if needed, or use normal range and
+	// also check moved exceptions whose overridden StartAt/EndAt falls inside [rangeStart, rangeEnd].
+	occStarts := parsed.ExpandOccurrences(ev.StartAt, duration, loc, rangeStart, rangeEnd)
+	seenEx := make(map[int64]bool)
+	out := make([]Event, 0, len(occStarts))
+
+	for _, occStart := range occStarts {
+		key := occStart.UTC().Unix()
+		if ex, ok := exByTime[key]; ok {
+			seenEx[key] = true
+			if ex.Cancelled {
+				continue
+			}
+			occ := ev
+			occ.StartAt = occStart
+			occ.EndAt = occStart.Add(duration)
+			occ.SeriesStartAt = &seriesStart
+			occ.SeriesEndAt = &seriesEnd
+			occ = applyException(occ, ex)
+			if !occ.EndAt.Before(rangeStart) && !occ.StartAt.After(rangeEnd) {
+				out = append(out, occ)
+			}
+			continue
+		}
+		occ := ev
+		occ.StartAt = occStart
+		occ.EndAt = occStart.Add(duration)
+		occAt := occStart
+		occ.OccurrenceAt = &occAt
+		occ.SeriesStartAt = &seriesStart
+		occ.SeriesEndAt = &seriesEnd
+		out = append(out, occ)
+	}
+
+	// Include any non-cancelled exception moved into [rangeStart, rangeEnd] from outside.
+	for _, ex := range exs {
+		key := ex.OccurrenceAt.UTC().Unix()
+		if seenEx[key] || ex.Cancelled {
+			continue
+		}
+		occ := ev
+		occ.StartAt = ex.OccurrenceAt
+		occ.EndAt = ex.OccurrenceAt.Add(duration)
+		occ.SeriesStartAt = &seriesStart
+		occ.SeriesEndAt = &seriesEnd
+		occ = applyException(occ, ex)
+		if !occ.EndAt.Before(rangeStart) && !occ.StartAt.After(rangeEnd) {
+			out = append(out, occ)
+		}
+	}
+
+	return out
+}
+
+func upsertOccurrenceOverride(ctx context.Context, pool *pgxpool.Pool, eventID string, targetCalID string, req eventInput, visOverride *string, occAt time.Time, editorID string) error {
+	_, err := pool.Exec(ctx, `
+		INSERT INTO event_exceptions (
+			event_id, occurrence_at, cancelled, calendar_id, title, description,
+			location, meeting_url, color, start_at, end_at, all_day, timezone,
+			visibility, last_edited_by, updated_at
+		)
+		VALUES ($1, $2, FALSE, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, now())
+		ON CONFLICT (event_id, occurrence_at) DO UPDATE SET
+			cancelled = FALSE,
+			calendar_id = EXCLUDED.calendar_id,
+			title = EXCLUDED.title,
+			description = EXCLUDED.description,
+			location = EXCLUDED.location,
+			meeting_url = EXCLUDED.meeting_url,
+			color = EXCLUDED.color,
+			start_at = EXCLUDED.start_at,
+			end_at = EXCLUDED.end_at,
+			all_day = EXCLUDED.all_day,
+			timezone = EXCLUDED.timezone,
+			visibility = EXCLUDED.visibility,
+			last_edited_by = EXCLUDED.last_edited_by,
+			updated_at = now()`,
+		eventID, occAt.UTC(), targetCalID, req.Title, req.Description,
+		req.Location, req.MeetingURL, req.Color, req.StartAt.UTC(), req.EndAt.UTC(),
+		req.AllDay, req.Timezone, visOverride, editorID,
+	)
+	return err
+}
+
+func upsertOccurrenceCancellation(ctx context.Context, pool *pgxpool.Pool, eventID string, occAt time.Time, editorID string) error {
+	_, err := pool.Exec(ctx, `
+		INSERT INTO event_exceptions (event_id, occurrence_at, cancelled, last_edited_by, updated_at)
+		VALUES ($1, $2, TRUE, $3, now())
+		ON CONFLICT (event_id, occurrence_at) DO UPDATE SET
+			cancelled = TRUE,
+			last_edited_by = EXCLUDED.last_edited_by,
+			updated_at = now()`,
+		eventID, occAt.UTC(), editorID,
+	)
+	return err
+}
+
+func splitSeriesUpdate(ctx context.Context, pool *pgxpool.Pool, existing Event, targetCalID string, req eventInput, visOverride *string, occAt time.Time, editorID string) (string, error) {
+	parsedExisting, err := ParseRRule(existing.RRule)
+	if err != nil {
+		return "", err
+	}
+	truncatedRRule := parsedExisting.TruncateBefore(occAt)
+
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE events
+		SET rrule = $2,
+		    last_edited_by = $3,
+		    updated_at = now()
+		WHERE id = $1`,
+		existing.ID, truncatedRRule, editorID,
+	); err != nil {
+		return "", err
+	}
+
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM event_exceptions
+		WHERE event_id = $1 AND occurrence_at >= $2`,
+		existing.ID, occAt.UTC(),
+	); err != nil {
+		return "", err
+	}
+
+	var newID string
+	if err := tx.QueryRow(ctx, `
+		INSERT INTO events (calendar_id, owner_id, last_edited_by, title, description, location, meeting_url, color, start_at, end_at, all_day, timezone, visibility, rrule)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+		RETURNING id::text`,
+		targetCalID, existing.OwnerID, editorID, req.Title, req.Description, req.Location, req.MeetingURL, req.Color,
+		req.StartAt.UTC(), req.EndAt.UTC(), req.AllDay, req.Timezone, visOverride, *req.RRule,
+	).Scan(&newID); err != nil {
+		return "", err
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return "", err
+	}
+	return newID, nil
+}
+
+func truncateSeriesDelete(ctx context.Context, pool *pgxpool.Pool, existing Event, occAt time.Time, editorID string) error {
+	parsedExisting, err := ParseRRule(existing.RRule)
+	if err != nil {
+		return err
+	}
+	truncatedRRule := parsedExisting.TruncateBefore(occAt)
+
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE events
+		SET rrule = $2,
+		    last_edited_by = $3,
+		    updated_at = now()
+		WHERE id = $1`,
+		existing.ID, truncatedRRule, editorID,
+	); err != nil {
+		return err
+	}
+
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM event_exceptions
+		WHERE event_id = $1 AND occurrence_at >= $2`,
+		existing.ID, occAt.UTC(),
+	); err != nil {
+		return err
+	}
+
+	return tx.Commit(ctx)
+}
