@@ -1,6 +1,6 @@
 import { ClockFormat } from "../types/appearance";
 import { CalendarEvent, VISIBILITY_BADGES, VISIBILITY_LABELS } from "../types/calendar";
-import { toLocalDateInput } from "../utils/date";
+import { formatEventTimeRange, toLocalDateInput } from "../utils/date";
 
 interface AgendaViewProps {
   days: Date[];
@@ -8,18 +8,6 @@ interface AgendaViewProps {
   clockFormat: ClockFormat;
   onSelectEvent: (ev: CalendarEvent) => void;
   onCreateOnDay: (day: Date) => void;
-}
-
-function formatAgendaTime(ev: CalendarEvent, clockFormat: ClockFormat): string {
-  if (ev.all_day) return "All day";
-  const start = new Date(ev.start_at);
-  const end = new Date(ev.end_at);
-  const opts: Intl.DateTimeFormatOptions = {
-    hour: clockFormat === "24h" ? "2-digit" : "numeric",
-    minute: "2-digit",
-    hour12: clockFormat === "12h",
-  };
-  return `${start.toLocaleTimeString([], opts)} – ${end.toLocaleTimeString([], opts)}`;
 }
 
 export function AgendaView({ days, eventsByDay, clockFormat, onSelectEvent, onCreateOnDay }: AgendaViewProps) {
@@ -77,7 +65,7 @@ export function AgendaView({ days, eventsByDay, clockFormat, onSelectEvent, onCr
                       <div className="min-w-0">
                         <div className="font-medium text-sm text-[var(--text-primary)] truncate">{ev.title}</div>
                         <div className="text-xs text-[var(--text-muted)] truncate">
-                          {formatAgendaTime(ev, clockFormat)}
+                          {formatEventTimeRange(ev.start_at, ev.end_at, ev.all_day, clockFormat)}
                           {ev.location ? ` · ${ev.location}` : ""}
                           {ev.owner_name ? ` · ${ev.owner_name}` : ""}
                         </div>

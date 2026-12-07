@@ -387,6 +387,15 @@ export function EventInspector({
                 style={{ backgroundColor: hex }}
               />
             ))}
+            <input
+              type="text"
+              aria-label="Custom color hex"
+              disabled={!canEditSelected}
+              value={colorOverride}
+              onChange={(e) => setColorOverride(e.target.value)}
+              placeholder="#hex"
+              className="w-20 px-2 py-1 text-xs bg-[var(--bg-canvas)] border border-[var(--border-subtle)] rounded"
+            />
           </div>
         </div>
 

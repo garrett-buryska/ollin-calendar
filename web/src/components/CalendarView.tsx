@@ -410,6 +410,7 @@ export function CalendarView({
         e.preventDefault();
         setEditingEvent(null);
         setInspectorDate(anchorDate);
+        setInspectorRange(null);
         setInspectorOpen(true);
       } else if (e.key === "ArrowLeft" || e.key === "[") {
         e.preventDefault();

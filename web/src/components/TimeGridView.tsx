@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AppearanceProfile, ClockFormat } from "../types/appearance";
 import { CalendarEvent, CalendarMember, CalendarMode, VISIBILITY_BADGES } from "../types/calendar";
-import { pad2, toLocalDateInput } from "../utils/date";
+import { pad2, toLocalDateInput, formatEventTimeRange } from "../utils/date";
 
 const HOUR_HEIGHT = 48;
 const SNAP_MINUTES = 15;
@@ -80,9 +80,8 @@ function formatHourLabel(hour: number, clockFormat: ClockFormat): string {
   return `${hour - 12} PM`;
 }
 
-function formatSecondaryHour(hour: number, timezone: string, clockFormat: ClockFormat): string {
-  const now = new Date();
-  const ref = new Date(now.getFullYear(), now.getMonth(), now.getDate(), hour, 0, 0, 0);
+function formatSecondaryHour(hour: number, timezone: string, clockFormat: ClockFormat, refDay: Date): string {
+  const ref = new Date(refDay.getFullYear(), refDay.getMonth(), refDay.getDate(), hour, 0, 0, 0);
   try {
     return ref.toLocaleTimeString([], {
       timeZone: timezone,
@@ -93,18 +92,6 @@ function formatSecondaryHour(hour: number, timezone: string, clockFormat: ClockF
   } catch {
     return `${pad2(hour)}:00`;
   }
-}
-
-function formatEventTime(ev: CalendarEvent, clockFormat: ClockFormat): string {
-  if (ev.all_day) return "All day";
-  const start = new Date(ev.start_at);
-  const end = new Date(ev.end_at);
-  const opts: Intl.DateTimeFormatOptions = {
-    hour: clockFormat === "24h" ? "2-digit" : "numeric",
-    minute: "2-digit",
-    hour12: clockFormat === "12h",
-  };
-  return `${start.toLocaleTimeString([], opts)} – ${end.toLocaleTimeString([], opts)}`;
 }
 
 function dateFromDayAndMinutes(day: Date, minutes: number): Date {
@@ -181,12 +168,17 @@ export function TimeGridView({
     setDragState(next);
   }
 
-  function pointerToGridCoords(clientX: number, clientY: number, fallbackDayIndex: number): { dayIndex: number; minutes: number } {
+  function pointerToGridCoords(
+    clientX: number,
+    clientY: number,
+    fallbackDayIndex: number,
+    maxMinutes = 24 * 60 - SNAP_MINUTES,
+  ): { dayIndex: number; minutes: number } {
     const el = gridBodyRef.current;
     if (!el) return { dayIndex: fallbackDayIndex, minutes: 9 * 60 };
     const rect = el.getBoundingClientRect();
     const relY = rect.height > 0 ? clientY - rect.top : clientY;
-    const minutes = clampMinutes(snapMinutes((relY / HOUR_HEIGHT) * 60), 0, 24 * 60 - SNAP_MINUTES);
+    const minutes = clampMinutes(snapMinutes((relY / HOUR_HEIGHT) * 60), 0, maxMinutes);
 
     let dayIndex = fallbackDayIndex;
     if (rect.width > 0 && days.length > 1) {
@@ -201,7 +193,12 @@ export function TimeGridView({
     function handleMouseMove(e: MouseEvent) {
       const cur = dragRef.current;
       if (!cur) return;
-      const { dayIndex, minutes } = pointerToGridCoords(e.clientX, e.clientY, cur.kind === "move" ? cur.currentDayIndex : cur.dayIndex);
+      const { dayIndex, minutes } = pointerToGridCoords(
+        e.clientX,
+        e.clientY,
+        cur.kind === "move" ? cur.currentDayIndex : cur.dayIndex,
+        cur.kind === "resize" ? 24 * 60 : 24 * 60 - SNAP_MINUTES,
+      );
 
       if (cur.kind === "create") {
         updateDrag({ ...cur, currentMinutes: clampMinutes(minutes + SNAP_MINUTES, SNAP_MINUTES, 24 * 60) });
@@ -369,7 +366,7 @@ export function TimeGridView({
                   style={{ height: `${HOUR_HEIGHT}px` }}
                   className="pr-1 text-right text-[10px] text-[var(--text-muted)] -mt-1.5"
                 >
-                  {h > 0 ? formatSecondaryHour(h, secondaryTimezone, appearance.clock_format) : ""}
+                  {h > 0 ? formatSecondaryHour(h, secondaryTimezone, appearance.clock_format, days[0] ?? now) : ""}
                 </div>
               ))}
             </div>
@@ -518,7 +515,7 @@ export function TimeGridView({
                       >
                         <div className="text-xs font-medium truncate">{ev.title}</div>
                         <div className="text-[10px] opacity-80 truncate">
-                          {formatEventTime(ev, appearance.clock_format)}
+                          {formatEventTimeRange(ev.start_at, ev.end_at, ev.all_day, appearance.clock_format)}
                           {ev.location ? ` · ${ev.location}` : ""}
                         </div>
                         {canEdit && (
