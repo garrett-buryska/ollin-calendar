@@ -23,6 +23,7 @@ export function resolveCoreOrigin(loc: Pick<Location, "protocol" | "hostname" | 
 
 export function App() {
   const [me, setMe] = useState<CalendarMember | null>(null);
+  const [members, setMembers] = useState<CalendarMember[]>([]);
   const [householdCount, setHouseholdCount] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -64,7 +65,9 @@ export function App() {
         });
         if (membersRes.ok) {
           const membersData = (await membersRes.json()) as { members: CalendarMember[] };
-          setHouseholdCount(membersData.members?.length ?? null);
+          const list = membersData.members ?? [];
+          setMembers(list);
+          setHouseholdCount(list.length);
         }
 
         const appearanceRes = await fetch("/api/appearance", {
@@ -204,7 +207,7 @@ export function App() {
           </div>
         </div>
       </header>
-      <CalendarView currentMember={me} sidebarOpen={sidebarOpen} appearance={appearance} />
+      <CalendarView currentMember={me} members={members} sidebarOpen={sidebarOpen} appearance={appearance} />
       <AppearanceStudio
         open={studioOpen}
         onClose={() => setStudioOpen(false)}

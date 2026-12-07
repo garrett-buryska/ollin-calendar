@@ -4,6 +4,7 @@ import {
   CALENDAR_PALETTE,
   Calendar,
   CalendarInput,
+  CalendarMember,
   EventVisibility,
   VISIBILITY_LABELS,
 } from "../types/calendar";
@@ -11,6 +12,7 @@ import { MiniMonth } from "./MiniMonth";
 
 interface CalendarSidebarProps {
   currentMemberId: string;
+  members?: CalendarMember[];
   anchorDate: Date;
   onSelectDate: (date: Date) => void;
   weekStartDay?: WeekStartDay;
@@ -21,6 +23,10 @@ interface CalendarSidebarProps {
   onUpdateCalendar: (id: string, input: CalendarInput) => Promise<void>;
   onDeleteCalendar: (id: string) => Promise<void>;
   onReorderCalendars: (calendarIds: string[]) => Promise<void>;
+  availabilityOverlayOn?: boolean;
+  selectedAvailabilityMemberIds?: Set<string>;
+  onToggleAvailabilityOverlay?: () => void;
+  onToggleAvailabilityMember?: (memberId: string) => void;
 }
 
 function CalendarToggleLabel({
@@ -55,6 +61,7 @@ function CalendarToggleLabel({
 
 export function CalendarSidebar({
   currentMemberId,
+  members = [],
   anchorDate,
   onSelectDate,
   weekStartDay = "sunday",
@@ -65,6 +72,10 @@ export function CalendarSidebar({
   onUpdateCalendar,
   onDeleteCalendar,
   onReorderCalendars,
+  availabilityOverlayOn = false,
+  selectedAvailabilityMemberIds,
+  onToggleAvailabilityOverlay,
+  onToggleAvailabilityMember,
 }: CalendarSidebarProps) {
   const [formOpen, setFormOpen] = useState(false);
   const [editingCalendar, setEditingCalendar] = useState<Calendar | null>(null);
@@ -76,6 +87,7 @@ export function CalendarSidebar({
 
   const ownCalendars = calendars.filter((c) => c.owner_id === currentMemberId);
   const sharedCalendars = calendars.filter((c) => c.owner_id !== currentMemberId);
+  const otherMembers = members.filter((m) => m.id !== currentMemberId);
 
   function openCreate() {
     setEditingCalendar(null);
@@ -316,6 +328,41 @@ export function CalendarSidebar({
           </div>
         )}
       </section>
+
+      {otherMembers.length > 0 && onToggleAvailabilityOverlay && (
+        <section aria-label="Household Availability" className="space-y-2 pt-2 border-t border-[var(--border-subtle)]">
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+            Household Availability
+          </h3>
+          <label className="flex items-center gap-2 text-xs text-[var(--text-primary)] cursor-pointer px-1.5 py-1 rounded-md hover:bg-[var(--bg-elevated)]">
+            <input
+              type="checkbox"
+              checked={availabilityOverlayOn}
+              onChange={onToggleAvailabilityOverlay}
+              className="rounded border-stone-300"
+            />
+            <span>Availability overlay</span>
+          </label>
+          {availabilityOverlayOn && onToggleAvailabilityMember && (
+            <ul className="space-y-1 pl-3">
+              {otherMembers.map((m) => (
+                <li key={m.id}>
+                  <label className="flex items-center gap-2 text-xs text-[var(--text-secondary)] cursor-pointer px-1.5 py-0.5">
+                    <input
+                      type="checkbox"
+                      aria-label={`Availability for ${m.username}`}
+                      checked={selectedAvailabilityMemberIds?.has(m.id) ?? false}
+                      onChange={() => onToggleAvailabilityMember(m.id)}
+                      className="rounded border-stone-300"
+                    />
+                    <span className="truncate">{m.username}</span>
+                  </label>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      )}
     </aside>
   );
 }
