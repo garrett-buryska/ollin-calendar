@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AppearanceProfile, ClockFormat } from "../types/appearance";
-import { BusyBlock, CalendarEvent, CalendarMember, CalendarMode, VISIBILITY_BADGES } from "../types/calendar";
+import { BusyBlock, CalendarEvent, CalendarMember, CalendarMode, CalendarTask, VISIBILITY_BADGES } from "../types/calendar";
 import { pad2, toLocalDateInput, formatEventTimeRange } from "../utils/date";
 
 const HOUR_HEIGHT = 48;
@@ -31,6 +31,11 @@ interface TimeGridViewProps {
   onSelectEvent: (ev: CalendarEvent) => void;
   onDragCreate: (start: Date, end: Date) => void;
   onUpdateEventTime: (ev: CalendarEvent, start: Date, end: Date) => Promise<void>;
+  tasks?: CalendarTask[];
+  draggingTask?: CalendarTask | null;
+  onScheduleTask?: (taskId: string, start: Date, end: Date) => Promise<void>;
+  onUpdateTaskTime?: (task: CalendarTask, start: Date, end: Date) => Promise<void>;
+  onToggleTaskComplete?: (task: CalendarTask) => Promise<void>;
 }
 
 type DragState =
@@ -57,6 +62,24 @@ type DragState =
       startMinutes: number;
       endMinutes: number;
       moved: boolean;
+    }
+  | {
+      kind: "move_task";
+      task: CalendarTask;
+      originDayIndex: number;
+      currentDayIndex: number;
+      pointerOffsetMinutes: number;
+      durationMinutes: number;
+      startMinutes: number;
+      moved: boolean;
+    }
+  | {
+      kind: "resize_task";
+      task: CalendarTask;
+      dayIndex: number;
+      startMinutes: number;
+      endMinutes: number;
+      moved: boolean;
     };
 
 function parseMinutesOfDay(hhmm: string, fallback: number): number {
@@ -66,6 +89,7 @@ function parseMinutesOfDay(hhmm: string, fallback: number): number {
 }
 
 function clampMinutes(mins: number, min = 0, max = 24 * 60): number {
+  if (!Number.isFinite(mins)) return min;
   return Math.max(min, Math.min(max, mins));
 }
 
@@ -101,13 +125,17 @@ function dateFromDayAndMinutes(day: Date, minutes: number): Date {
   return d;
 }
 
-function eventStartsOnDay(ev: CalendarEvent, day: Date): boolean {
-  const s = new Date(ev.start_at);
+function isSameLocalDay(iso: string, day: Date): boolean {
+  const s = new Date(iso);
   return (
     s.getFullYear() === day.getFullYear() &&
     s.getMonth() === day.getMonth() &&
     s.getDate() === day.getDate()
   );
+}
+
+function eventStartsOnDay(ev: CalendarEvent, day: Date): boolean {
+  return isSameLocalDay(ev.start_at, day);
 }
 
 function allDaySpansDay(ev: CalendarEvent, day: Date): boolean {
@@ -130,9 +158,15 @@ export function TimeGridView({
   onSelectEvent,
   onDragCreate,
   onUpdateEventTime,
+  tasks = [],
+  draggingTask = null,
+  onScheduleTask,
+  onUpdateTaskTime,
+  onToggleTaskComplete,
 }: TimeGridViewProps) {
   const [now, setNow] = useState(() => new Date());
   const [dragState, setDragState] = useState<DragState | null>(null);
+  const [dropPreview, setDropPreview] = useState<{ dayIndex: number; startMinutes: number; durationMinutes: number } | null>(null);
   const dragRef = useRef<DragState | null>(null);
   const gridBodyRef = useRef<HTMLDivElement | null>(null);
 
@@ -158,6 +192,12 @@ export function TimeGridView({
   const timedEventsByDay = useMemo(() => {
     return days.map((day) => events.filter((ev) => !ev.all_day && eventStartsOnDay(ev, day)));
   }, [days, events]);
+
+  const timeBlocksByDay = useMemo(() => {
+    return days.map((day) =>
+      tasks.filter((t) => Boolean(t.scheduled_start && t.scheduled_end && isSameLocalDay(t.scheduled_start, day))),
+    );
+  }, [days, tasks]);
 
   const allDayEventsByDay = useMemo(() => {
     return days.map((day) => events.filter((ev) => allDaySpansDay(ev, day)));
@@ -192,11 +232,12 @@ export function TimeGridView({
     const el = gridBodyRef.current;
     if (!el) return { dayIndex: fallbackDayIndex, minutes: 9 * 60 };
     const rect = el.getBoundingClientRect();
-    const relY = rect.height > 0 ? clientY - rect.top : clientY;
+    const safeY = Number.isFinite(clientY) ? clientY : rect.top + 9 * HOUR_HEIGHT;
+    const relY = rect.height > 0 ? safeY - rect.top : safeY;
     const minutes = clampMinutes(snapMinutes((relY / HOUR_HEIGHT) * 60), 0, maxMinutes);
 
     let dayIndex = fallbackDayIndex;
-    if (rect.width > 0 && days.length > 1) {
+    if (rect.width > 0 && days.length > 1 && Number.isFinite(clientX)) {
       const colWidth = rect.width / days.length;
       const idx = Math.floor((clientX - rect.left) / colWidth);
       dayIndex = Math.max(0, Math.min(days.length - 1, idx));
@@ -208,20 +249,17 @@ export function TimeGridView({
     function handleMouseMove(e: MouseEvent) {
       const cur = dragRef.current;
       if (!cur) return;
-      const { dayIndex, minutes } = pointerToGridCoords(
-        e.clientX,
-        e.clientY,
-        cur.kind === "move" ? cur.currentDayIndex : cur.dayIndex,
-        cur.kind === "resize" ? 24 * 60 : 24 * 60 - SNAP_MINUTES,
-      );
+      const fallbackDay = cur.kind === "move" || cur.kind === "move_task" ? cur.currentDayIndex : cur.dayIndex;
+      const maxM = cur.kind === "resize" || cur.kind === "resize_task" ? 24 * 60 : 24 * 60 - SNAP_MINUTES;
+      const { dayIndex, minutes } = pointerToGridCoords(e.clientX, e.clientY, fallbackDay, maxM);
 
       if (cur.kind === "create") {
         updateDrag({ ...cur, currentMinutes: clampMinutes(minutes + SNAP_MINUTES, SNAP_MINUTES, 24 * 60) });
-      } else if (cur.kind === "move") {
+      } else if (cur.kind === "move" || cur.kind === "move_task") {
         const nextStart = clampMinutes(snapMinutes(minutes - cur.pointerOffsetMinutes), 0, 24 * 60 - cur.durationMinutes);
         const moved = nextStart !== cur.startMinutes || dayIndex !== cur.originDayIndex || cur.moved;
         updateDrag({ ...cur, currentDayIndex: dayIndex, startMinutes: nextStart, moved });
-      } else if (cur.kind === "resize") {
+      } else if (cur.kind === "resize" || cur.kind === "resize_task") {
         const nextEnd = clampMinutes(snapMinutes(minutes), cur.startMinutes + SNAP_MINUTES, 24 * 60);
         const moved = nextEnd !== cur.endMinutes || cur.moved;
         updateDrag({ ...cur, endMinutes: nextEnd, moved });
@@ -254,6 +292,18 @@ export function TimeGridView({
         const newStart = dateFromDayAndMinutes(day, cur.startMinutes);
         const newEnd = dateFromDayAndMinutes(day, cur.endMinutes);
         void onUpdateEventTime(cur.event, newStart, newEnd);
+      } else if (cur.kind === "move_task") {
+        if (!cur.moved) return;
+        const targetDay = days[cur.currentDayIndex];
+        const newStart = dateFromDayAndMinutes(targetDay, cur.startMinutes);
+        const newEnd = dateFromDayAndMinutes(targetDay, cur.startMinutes + cur.durationMinutes);
+        void onUpdateTaskTime?.(cur.task, newStart, newEnd);
+      } else if (cur.kind === "resize_task") {
+        if (!cur.moved) return;
+        const day = days[cur.dayIndex];
+        const newStart = dateFromDayAndMinutes(day, cur.startMinutes);
+        const newEnd = dateFromDayAndMinutes(day, cur.endMinutes);
+        void onUpdateTaskTime?.(cur.task, newStart, newEnd);
       }
     }
 
@@ -408,12 +458,51 @@ export function TimeGridView({
               const isWeekend = day.getDay() === 0 || day.getDay() === 6;
               const dimmedWeekend = appearance.dim_weekends && isWeekend;
               const dayTimedEvents = timedEventsByDay[dayIndex];
+              const dayTimeBlocks = timeBlocksByDay[dayIndex];
 
               return (
                 <div
                   key={key}
                   data-day-column={key}
                   data-weekend={isWeekend ? "true" : "false"}
+                  onDragOver={(e) => {
+                    if (!onScheduleTask) return;
+                    e.preventDefault();
+                    const { minutes } = pointerToGridCoords(e.clientX, e.clientY, dayIndex);
+                    const duration = draggingTask?.duration_minutes ?? 30;
+                    setDropPreview({
+                      dayIndex,
+                      startMinutes: clampMinutes(minutes, 0, 24 * 60 - SNAP_MINUTES),
+                      durationMinutes: Math.max(SNAP_MINUTES, duration),
+                    });
+                  }}
+                  onDragLeave={() => {
+                    setDropPreview((prev) => (prev?.dayIndex === dayIndex ? null : prev));
+                  }}
+                  onDrop={(e) => {
+                    if (!onScheduleTask) return;
+                    e.preventDefault();
+                    setDropPreview(null);
+                    let taskId = draggingTask?.id ?? "";
+                    let duration = draggingTask?.duration_minutes ?? 30;
+                    const rawJson = e.dataTransfer?.getData("application/x-ollin-task");
+                    if (rawJson) {
+                      try {
+                        const parsed = JSON.parse(rawJson) as { id?: string; duration_minutes?: number };
+                        if (parsed.id) taskId = parsed.id;
+                        if (parsed.duration_minutes) duration = parsed.duration_minutes;
+                      } catch {
+                        // Ignore malformed drag payload
+                      }
+                    } else if (!taskId) {
+                      taskId = e.dataTransfer?.getData("text/plain") ?? "";
+                    }
+                    if (!taskId) return;
+                    const { minutes } = pointerToGridCoords(e.clientX, e.clientY, dayIndex);
+                    const startMin = clampMinutes(minutes, 0, 24 * 60 - SNAP_MINUTES);
+                    const endMin = clampMinutes(startMin + Math.max(SNAP_MINUTES, duration), startMin + SNAP_MINUTES, 24 * 60);
+                    void onScheduleTask(taskId, dateFromDayAndMinutes(day, startMin), dateFromDayAndMinutes(day, endMin));
+                  }}
                   onMouseDown={(e) => {
                     if (e.button !== 0) return;
                     const { minutes } = pointerToGridCoords(e.clientX, e.clientY, dayIndex);
@@ -469,6 +558,18 @@ export function TimeGridView({
                         )}px`,
                       }}
                       className="absolute inset-x-1 z-10 rounded-md bg-[var(--accent)]/20 border border-[var(--accent)] pointer-events-none"
+                    />
+                  )}
+
+                  {/* Task drop-to-schedule preview */}
+                  {dropPreview && dropPreview.dayIndex === dayIndex && (
+                    <div
+                      data-testid="task-drop-preview"
+                      style={{
+                        top: `${(dropPreview.startMinutes / 60) * HOUR_HEIGHT}px`,
+                        height: `${Math.max(18, (dropPreview.durationMinutes / 60) * HOUR_HEIGHT)}px`,
+                      }}
+                      className="absolute inset-x-1 z-20 rounded-md border-2 border-dashed border-[var(--accent)] bg-[var(--accent)]/15 pointer-events-none"
                     />
                   )}
 
@@ -599,6 +700,112 @@ export function TimeGridView({
                         className="absolute inset-x-1 z-20 rounded-md border-2 border-[var(--accent)] bg-[var(--accent)]/15 px-1.5 py-1 text-xs font-medium pointer-events-none"
                       >
                         {dragState.event.title}
+                      </div>
+                    )}
+
+                  {/* Scheduled Task Time Blocks */}
+                  {dayTimeBlocks.map((task) => {
+                    const start = new Date(task.scheduled_start!);
+                    const end = new Date(task.scheduled_end!);
+                    const baseStartMin = start.getHours() * 60 + start.getMinutes();
+                    const baseDurationMin = Math.max(15, Math.round((end.getTime() - start.getTime()) / 60_000));
+
+                    const isMovingThis = dragState?.kind === "move_task" && dragState.task.id === task.id;
+                    const isResizingThis = dragState?.kind === "resize_task" && dragState.task.id === task.id;
+
+                    if (isMovingThis && dragState.currentDayIndex !== dayIndex) {
+                      return null;
+                    }
+
+                    const displayStartMin = isMovingThis ? dragState.startMinutes : baseStartMin;
+                    const displayDurationMin = isResizingThis
+                      ? Math.max(15, dragState.endMinutes - dragState.startMinutes)
+                      : baseDurationMin;
+
+                    const topPx = (displayStartMin / 60) * HOUR_HEIGHT;
+                    const heightPx = Math.max(24, (displayDurationMin / 60) * HOUR_HEIGHT);
+                    const accent = task.calendar_color || "var(--accent)";
+
+                    return (
+                      <div
+                        key={`task-block-${task.id}`}
+                        data-time-block-id={task.id}
+                        onClick={(e) => e.stopPropagation()}
+                        onMouseDown={(e) => {
+                          if (e.button !== 0) return;
+                          e.stopPropagation();
+                          const { minutes } = pointerToGridCoords(e.clientX, e.clientY, dayIndex);
+                          updateDrag({
+                            kind: "move_task",
+                            task,
+                            originDayIndex: dayIndex,
+                            currentDayIndex: dayIndex,
+                            pointerOffsetMinutes: Math.max(0, minutes - baseStartMin),
+                            durationMinutes: baseDurationMin,
+                            startMinutes: baseStartMin,
+                            moved: false,
+                          });
+                        }}
+                        style={{
+                          top: `${topPx}px`,
+                          height: `${heightPx}px`,
+                          borderLeftColor: accent,
+                          borderLeftWidth: "3px",
+                        }}
+                        className={`absolute inset-x-1 z-10 rounded-md border border-dashed border-[var(--accent)]/60 bg-[var(--bg-elevated)] px-1.5 py-1 text-left overflow-hidden shadow-xs cursor-grab active:cursor-grabbing ${
+                          task.completed ? "opacity-65" : ""
+                        }`}
+                      >
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="checkbox"
+                            aria-label={`Complete time block ${task.title}`}
+                            checked={task.completed}
+                            onMouseDown={(e) => e.stopPropagation()}
+                            onClick={(e) => e.stopPropagation()}
+                            onChange={() => void onToggleTaskComplete?.(task)}
+                            className="rounded border-stone-300 cursor-pointer shrink-0"
+                          />
+                          <span className={`text-xs font-medium truncate ${task.completed ? "line-through text-[var(--text-muted)]" : "text-[var(--text-primary)]"}`}>
+                            {task.title}
+                          </span>
+                        </div>
+                        <div className="text-[10px] text-[var(--text-secondary)] truncate">
+                          {formatEventTimeRange(task.scheduled_start!, task.scheduled_end!, false, appearance.clock_format)}
+                        </div>
+                        <div
+                          data-testid={`resize-task-handle-${task.id}`}
+                          aria-label={`Resize ${task.title}`}
+                          onMouseDown={(e) => {
+                            if (e.button !== 0) return;
+                            e.stopPropagation();
+                            updateDrag({
+                              kind: "resize_task",
+                              task,
+                              dayIndex,
+                              startMinutes: baseStartMin,
+                              endMinutes: baseStartMin + baseDurationMin,
+                              moved: false,
+                            });
+                          }}
+                          className="absolute inset-x-0 bottom-0 h-2 cursor-ns-resize hover:bg-black/10"
+                        />
+                      </div>
+                    );
+                  })}
+
+                  {/* Moving task preview when dragged into another column */}
+                  {dragState?.kind === "move_task" &&
+                    dragState.currentDayIndex === dayIndex &&
+                    dragState.originDayIndex !== dayIndex && (
+                      <div
+                        style={{
+                          top: `${(dragState.startMinutes / 60) * HOUR_HEIGHT}px`,
+                          height: `${Math.max(24, (dragState.durationMinutes / 60) * HOUR_HEIGHT)}px`,
+                        }}
+                        className="absolute inset-x-1 z-20 rounded-md border-2 border-dashed border-[var(--accent)] bg-[var(--accent)]/15 px-1.5 py-1 text-xs font-medium pointer-events-none"
+                      >
+                        {dragState.task.title}
                       </div>
                     )}
                 </div>
