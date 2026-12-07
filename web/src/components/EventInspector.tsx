@@ -490,7 +490,7 @@ export function EventInspector({
               </span>
             </div>
             <div className="flex items-center gap-1.5">
-              {(["going", "maybe", "declined"] as const).map((status) => {
+              {(["pending", "going", "maybe", "declined"] as const).map((status) => {
                 const active = editingEvent.rsvp_status === status;
                 return (
                   <button

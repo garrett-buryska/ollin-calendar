@@ -163,7 +163,20 @@ export function TimeGridView({
     return days.map((day) => events.filter((ev) => allDaySpansDay(ev, day)));
   }, [days, events]);
 
-  const hasAllDayEvents = allDayEventsByDay.some((list) => list.length > 0);
+  const allDayBusyByDay = useMemo(() => {
+    return days.map((day) => {
+      const dayUTC = `${day.getFullYear()}-${pad2(day.getMonth() + 1)}-${pad2(day.getDate())}`;
+      return busyBlocks.filter((b) => {
+        if (!b.all_day) return false;
+        const startUTC = b.start_at.slice(0, 10);
+        const endUTC = b.end_at.slice(0, 10);
+        return dayUTC >= startUTC && dayUTC <= endUTC;
+      });
+    });
+  }, [days, busyBlocks]);
+
+  const hasAllDayEvents =
+    allDayEventsByDay.some((list) => list.length > 0) || allDayBusyByDay.some((list) => list.length > 0);
 
   function updateDrag(next: DragState | null) {
     dragRef.current = next;
@@ -337,6 +350,15 @@ export function TimeGridView({
                     </button>
                   );
                 })}
+                {allDayBusyByDay[idx].map((block, bIdx) => (
+                  <div
+                    key={`${block.member_id}-${block.start_at}-${bIdx}`}
+                    data-testid="busy-block"
+                    className="w-full text-left text-[10px] font-medium px-1.5 py-0.5 rounded truncate text-[var(--text-secondary)] bg-stone-500/15 border border-dashed border-stone-400/70"
+                  >
+                    Busy · {block.member_name || "Household"}
+                  </div>
+                ))}
               </div>
             ))}
           </div>

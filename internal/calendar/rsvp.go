@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"sort"
 	"strings"
 	"time"
 
@@ -43,6 +42,47 @@ type EventRSVP struct {
 	InvitedBy  string     `json:"invited_by"`
 	CreatedAt  time.Time  `json:"created_at"`
 	UpdatedAt  time.Time  `json:"updated_at"`
+}
+
+func canEditEvent(ev Event, memberID string) bool {
+	return ev.OwnerID == memberID || ev.Visibility == VisibilityHouseholdEdit
+}
+
+func (h *Handler) memberNames(ctx context.Context, member auth.Member) map[string]string {
+	names := h.core.MemberUsernames(ctx)
+	names[member.ID] = member.Username
+	return names
+}
+
+func (h *Handler) allMembersExist(names map[string]string, memberIDs []string) bool {
+	if !h.core.Enabled() {
+		return true
+	}
+	for _, id := range memberIDs {
+		if _, ok := names[id]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func parseUniqueUUIDs(rawIDs []string) ([]string, bool) {
+	out := make([]string, 0, len(rawIDs))
+	seen := make(map[string]struct{}, len(rawIDs))
+	for _, raw := range rawIDs {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if _, err := uuid.Parse(id); err != nil {
+			return nil, false
+		}
+		if _, dup := seen[id]; !dup {
+			seen[id] = struct{}{}
+			out = append(out, id)
+		}
+	}
+	return out, true
 }
 
 func (h *Handler) memberHasRSVP(ctx context.Context, eventID, memberID string) (bool, error) {
@@ -86,8 +126,7 @@ func (h *Handler) loadRSVPsForEvents(ctx context.Context, eventIDs []string, nam
 }
 
 func (h *Handler) populateEventDetails(ctx context.Context, member auth.Member, events ...*Event) error {
-	names := h.core.MemberUsernames(ctx)
-	names[member.ID] = member.Username
+	names := h.memberNames(ctx, member)
 
 	seen := make(map[string]struct{}, len(events))
 	eventIDs := make([]string, 0, len(events))
@@ -141,7 +180,7 @@ func (h *Handler) InviteMembers(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if ev.OwnerID != member.ID && ev.Visibility != VisibilityHouseholdEdit {
+	if !canEditEvent(ev, member.ID) {
 		httpx.WriteError(w, http.StatusForbidden, "forbidden")
 		return
 	}
@@ -156,24 +195,21 @@ func (h *Handler) InviteMembers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cleanIDs := make([]string, 0, len(req.MemberIDs))
-	seen := make(map[string]struct{}, len(req.MemberIDs))
-	for _, rawID := range req.MemberIDs {
-		id := strings.TrimSpace(rawID)
-		if _, err := uuid.Parse(id); err != nil {
-			httpx.WriteError(w, http.StatusBadRequest, "invalid member_id")
-			return
-		}
-		if id == ev.OwnerID {
-			continue
-		}
-		if _, dup := seen[id]; !dup {
-			seen[id] = struct{}{}
-			cleanIDs = append(cleanIDs, id)
-		}
+	parsedIDs, ok := parseUniqueUUIDs(req.MemberIDs)
+	if !ok || len(parsedIDs) == 0 {
+		httpx.WriteError(w, http.StatusBadRequest, "invalid member_id")
+		return
+	}
+	names := h.memberNames(r.Context(), member)
+	if !h.allMembersExist(names, parsedIDs) {
+		httpx.WriteError(w, http.StatusBadRequest, "unknown household member")
+		return
 	}
 
-	for _, mid := range cleanIDs {
+	for _, mid := range parsedIDs {
+		if mid == ev.OwnerID {
+			continue
+		}
 		if _, err := h.pool.Exec(r.Context(), `
 			INSERT INTO event_rsvps (event_id, member_id, status, invited_by)
 			VALUES ($1, $2, 'pending', $3)
@@ -185,8 +221,6 @@ func (h *Handler) InviteMembers(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	names := h.core.MemberUsernames(r.Context())
-	names[member.ID] = member.Username
 	rsvpsByEvent, err := h.loadRSVPsForEvents(r.Context(), []string{eventID}, names)
 	if err != nil {
 		httpx.WriteError(w, http.StatusInternalServerError, "database error")
@@ -217,7 +251,7 @@ func (h *Handler) UninviteMember(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if ev.OwnerID != member.ID && ev.Visibility != VisibilityHouseholdEdit {
+	if !canEditEvent(ev, member.ID) {
 		httpx.WriteError(w, http.StatusForbidden, "forbidden")
 		return
 	}
@@ -282,148 +316,4 @@ func (h *Handler) UpdateRSVP(w http.ResponseWriter, r *http.Request) {
 	rsvp.MemberName = member.Username
 
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"rsvp": rsvp})
-}
-
-// BusyBlock represents an anonymized busy time window for a Household Member.
-type BusyBlock struct {
-	MemberID   string    `json:"member_id"`
-	MemberName string    `json:"member_name,omitempty"`
-	StartAt    time.Time `json:"start_at"`
-	EndAt      time.Time `json:"end_at"`
-	AllDay     bool      `json:"all_day"`
-}
-
-// Availability handles GET /api/availability.
-func (h *Handler) Availability(w http.ResponseWriter, r *http.Request) {
-	member, ok := auth.RequireAuthenticated(w, r)
-	if !ok {
-		return
-	}
-
-	rawStart := strings.TrimSpace(r.URL.Query().Get("start"))
-	rawEnd := strings.TrimSpace(r.URL.Query().Get("end"))
-	if rawStart == "" || rawEnd == "" {
-		httpx.WriteError(w, http.StatusBadRequest, "start and end are required")
-		return
-	}
-	rangeStart, err := time.Parse(time.RFC3339, rawStart)
-	if err != nil {
-		httpx.WriteError(w, http.StatusBadRequest, "invalid start timestamp")
-		return
-	}
-	rangeEnd, err := time.Parse(time.RFC3339, rawEnd)
-	if err != nil {
-		httpx.WriteError(w, http.StatusBadRequest, "invalid end timestamp")
-		return
-	}
-	if rangeEnd.Before(rangeStart) {
-		httpx.WriteError(w, http.StatusBadRequest, "end must not be before start")
-		return
-	}
-
-	rawMemberIDs := strings.TrimSpace(r.URL.Query().Get("member_ids"))
-	if rawMemberIDs == "" {
-		httpx.WriteJSON(w, http.StatusOK, map[string]any{"busy": []BusyBlock{}})
-		return
-	}
-	parts := strings.Split(rawMemberIDs, ",")
-	memberIDs := make([]string, 0, len(parts))
-	seen := make(map[string]struct{}, len(parts))
-	for _, p := range parts {
-		id := strings.TrimSpace(p)
-		if id == "" {
-			continue
-		}
-		if _, err := uuid.Parse(id); err != nil {
-			httpx.WriteError(w, http.StatusBadRequest, "invalid member_ids")
-			return
-		}
-		if _, dup := seen[id]; !dup {
-			seen[id] = struct{}{}
-			memberIDs = append(memberIDs, id)
-		}
-	}
-	if len(memberIDs) == 0 {
-		httpx.WriteJSON(w, http.StatusOK, map[string]any{"busy": []BusyBlock{}})
-		return
-	}
-
-	rows, err := h.pool.Query(r.Context(), `
-		SELECT DISTINCT m.member_id::text, e.start_at, e.end_at, e.all_day, e.timezone, e.recurrence
-		FROM events e
-		CROSS JOIN LATERAL (
-			SELECT e.owner_id AS member_id
-			WHERE e.owner_id = ANY($1::uuid[])
-			UNION
-			SELECT r.member_id
-			FROM event_rsvps r
-			WHERE r.event_id = e.id
-			  AND r.member_id = ANY($1::uuid[])
-			  AND r.status IN ('going', 'maybe')
-		) m
-		WHERE (e.end_at >= $2 OR e.recurrence <> 'none')
-		  AND e.start_at <= $3`,
-		memberIDs, rangeStart, rangeEnd,
-	)
-	if err != nil {
-		httpx.WriteError(w, http.StatusInternalServerError, "database error")
-		return
-	}
-	defer rows.Close()
-
-	names := h.core.MemberUsernames(r.Context())
-	names[member.ID] = member.Username
-
-	busy := make([]BusyBlock, 0)
-	for rows.Next() {
-		var memberID, tz, rec string
-		var startAt, endAt time.Time
-		var allDay bool
-		if err := rows.Scan(&memberID, &startAt, &endAt, &allDay, &tz, &rec); err != nil {
-			httpx.WriteError(w, http.StatusInternalServerError, "database error")
-			return
-		}
-		ev := Event{
-			StartAt:    startAt.UTC(),
-			EndAt:      endAt.UTC(),
-			AllDay:     allDay,
-			Timezone:   tz,
-			Recurrence: RecurrenceRule(rec),
-		}
-		if ev.Recurrence != RecurrenceNone {
-			for _, occ := range expandRecurringEvent(ev, rangeStart, rangeEnd) {
-				busy = append(busy, BusyBlock{
-					MemberID:   memberID,
-					MemberName: names[memberID],
-					StartAt:    occ.StartAt,
-					EndAt:      occ.EndAt,
-					AllDay:     occ.AllDay,
-				})
-			}
-		} else {
-			busy = append(busy, BusyBlock{
-				MemberID:   memberID,
-				MemberName: names[memberID],
-				StartAt:    ev.StartAt,
-				EndAt:      ev.EndAt,
-				AllDay:     ev.AllDay,
-			})
-		}
-	}
-	if err := rows.Err(); err != nil {
-		httpx.WriteError(w, http.StatusInternalServerError, "database error")
-		return
-	}
-
-	sort.Slice(busy, func(i, j int) bool {
-		if !busy[i].StartAt.Equal(busy[j].StartAt) {
-			return busy[i].StartAt.Before(busy[j].StartAt)
-		}
-		if !busy[i].EndAt.Equal(busy[j].EndAt) {
-			return busy[i].EndAt.Before(busy[j].EndAt)
-		}
-		return busy[i].MemberID < busy[j].MemberID
-	})
-
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"busy": busy})
 }
