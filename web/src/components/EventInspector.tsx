@@ -1,5 +1,6 @@
 import { FormEvent, useEffect, useMemo, useState } from "react";
 import {
+  CALENDAR_PALETTE,
   Calendar,
   CalendarEvent,
   CalendarMember,
@@ -17,6 +18,8 @@ interface EventInspectorProps {
   calendars: Calendar[];
   editingEvent: CalendarEvent | null;
   initialDate: Date;
+  initialStart?: Date | null;
+  initialEnd?: Date | null;
   onSave: (payload: Record<string, unknown>, editingId: string | null) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
 }
@@ -41,6 +44,15 @@ function getLocalTimezone(): string {
   }
 }
 
+function isSafeMeetingURL(raw: string): boolean {
+  try {
+    const parsed = new URL(raw.trim());
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
 export function EventInspector({
   open,
   onClose,
@@ -48,6 +60,8 @@ export function EventInspector({
   calendars,
   editingEvent,
   initialDate,
+  initialStart,
+  initialEnd,
   onSave,
   onDelete,
 }: EventInspectorProps) {
@@ -59,6 +73,9 @@ export function EventInspector({
   const [calendarId, setCalendarId] = useState("");
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
+  const [location, setLocation] = useState("");
+  const [meetingUrl, setMeetingUrl] = useState("");
+  const [colorOverride, setColorOverride] = useState("");
   const [allDay, setAllDay] = useState(false);
   const [startValue, setStartValue] = useState("");
   const [endValue, setEndValue] = useState("");
@@ -75,6 +92,9 @@ export function EventInspector({
       setCalendarId(editingEvent.calendar_id ?? writableCalendars[0]?.id ?? "");
       setTitle(editingEvent.title);
       setDescription(editingEvent.description ?? "");
+      setLocation(editingEvent.location ?? "");
+      setMeetingUrl(editingEvent.meeting_url ?? "");
+      setColorOverride(editingEvent.color ?? "");
       setAllDay(editingEvent.all_day);
       const start = new Date(editingEvent.series_start_at ?? editingEvent.start_at);
       const end = new Date(editingEvent.series_end_at ?? editingEvent.end_at);
@@ -88,18 +108,21 @@ export function EventInspector({
       setCalendarId(defaultCal?.id ?? "");
       setTitle("");
       setDescription("");
+      setLocation("");
+      setMeetingUrl("");
+      setColorOverride("");
       setAllDay(false);
-      const s = new Date(initialDate);
-      s.setHours(9, 0, 0, 0);
-      const e = new Date(initialDate);
-      e.setHours(10, 0, 0, 0);
+      const s = initialStart ? new Date(initialStart) : new Date(initialDate);
+      if (!initialStart) s.setHours(9, 0, 0, 0);
+      const e = initialEnd ? new Date(initialEnd) : new Date(s);
+      if (!initialEnd) e.setHours(s.getHours() + 1, s.getMinutes(), 0, 0);
       setStartValue(toLocalDateTimeInput(s));
       setEndValue(toLocalDateTimeInput(e));
       setTimezone(getLocalTimezone());
       setVisibilityOverride("");
       setRecurrence("none");
     }
-  }, [open, editingEvent, initialDate, writableCalendars]);
+  }, [open, editingEvent, initialDate, initialStart, initialEnd, writableCalendars]);
 
   const timezoneOptions = useMemo(() => {
     const local = getLocalTimezone();
@@ -145,6 +168,9 @@ export function EventInspector({
         calendar_id: calendarId || undefined,
         title: title.trim(),
         description: description.trim(),
+        location: location.trim(),
+        meeting_url: meetingUrl.trim(),
+        color: colorOverride.trim(),
         start_at: startISO,
         end_at: endISO,
         all_day: allDay,
@@ -289,6 +315,78 @@ export function EventInspector({
               onChange={(e) => setEndValue(e.target.value)}
               className="w-full px-3 py-2 text-sm bg-[var(--bg-canvas)] border border-[var(--border-subtle)] rounded-lg disabled:bg-stone-100"
             />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label htmlFor="event-location" className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+              Location
+            </label>
+            <input
+              id="event-location"
+              type="text"
+              disabled={!canEditSelected}
+              value={location}
+              onChange={(e) => setLocation(e.target.value)}
+              className="w-full px-3 py-2 text-sm bg-[var(--bg-canvas)] border border-[var(--border-subtle)] rounded-lg disabled:bg-stone-100"
+              placeholder="Room, address, or place"
+            />
+          </div>
+          <div>
+            <label htmlFor="event-meeting-url" className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+              Meeting URL
+            </label>
+            <input
+              id="event-meeting-url"
+              type="url"
+              disabled={!canEditSelected}
+              value={meetingUrl}
+              onChange={(e) => setMeetingUrl(e.target.value)}
+              className="w-full px-3 py-2 text-sm bg-[var(--bg-canvas)] border border-[var(--border-subtle)] rounded-lg disabled:bg-stone-100"
+              placeholder="https://meet.example.com/..."
+            />
+            {meetingUrl.trim() && isSafeMeetingURL(meetingUrl) && (
+              <a
+                href={meetingUrl.trim()}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 mt-1 text-xs font-medium text-[var(--accent)] hover:underline"
+              >
+                Join meeting →
+              </a>
+            )}
+          </div>
+        </div>
+
+        <div>
+          <span className="block text-xs font-medium text-[var(--text-secondary)] mb-1.5">Color override</span>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={!canEditSelected}
+              onClick={() => setColorOverride("")}
+              className={`px-2 py-1 text-xs rounded border ${
+                colorOverride === ""
+                  ? "border-[var(--accent)] text-[var(--accent)] font-medium"
+                  : "border-[var(--border-subtle)] text-[var(--text-secondary)]"
+              }`}
+            >
+              Default
+            </button>
+            {CALENDAR_PALETTE.map((hex) => (
+              <button
+                key={hex}
+                type="button"
+                disabled={!canEditSelected}
+                aria-label={`Color ${hex}`}
+                onClick={() => setColorOverride(hex)}
+                className={`h-6 w-6 rounded-full border-2 transition-transform ${
+                  colorOverride.toLowerCase() === hex.toLowerCase() ? "border-[var(--text-primary)] scale-110" : "border-transparent"
+                }`}
+                style={{ backgroundColor: hex }}
+              />
+            ))}
           </div>
         </div>
 

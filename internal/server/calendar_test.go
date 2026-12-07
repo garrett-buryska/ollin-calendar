@@ -547,3 +547,87 @@ func TestCalendarsCRUDReorderingAndVisibilityInheritance(t *testing.T) {
 		t.Fatalf("GET event after calendar delete status = %d, want 404", rec.Code)
 	}
 }
+
+func TestEventRichFieldsAndValidation(t *testing.T) {
+	pool := openTestDB(t)
+	fc := newFakeCore(t, "test-app-token")
+	h := server.New(pool, core.NewClient(fc.server.URL, "test-app-token"))
+
+	// Create event with location, meeting_url, and custom color override.
+	createRec := doRequest(t, h, http.MethodPost, "/api/events", map[string]any{
+		"title":       "Design Sync",
+		"start_at":    "2026-06-15T14:00:00Z",
+		"end_at":      "2026-06-15T15:00:00Z",
+		"location":    "Studio A",
+		"meeting_url": "https://meet.example.com/design-sync",
+		"color":       "#0f766e",
+	}, memberHeaders(aliceID, "alice", "member"))
+	if createRec.Code != http.StatusCreated {
+		t.Fatalf("POST event status = %d, want 201: %s", createRec.Code, createRec.Body.String())
+	}
+
+	var created struct {
+		Event struct {
+			ID         string `json:"id"`
+			Location   string `json:"location"`
+			MeetingURL string `json:"meeting_url"`
+			Color      string `json:"color"`
+		} `json:"event"`
+	}
+	_ = json.NewDecoder(createRec.Body).Decode(&created)
+	if created.Event.Location != "Studio A" || created.Event.MeetingURL != "https://meet.example.com/design-sync" || created.Event.Color != "#0f766e" {
+		t.Fatalf("expected rich fields on created event, got %+v", created.Event)
+	}
+
+	// Update event (e.g. drag-move + edit rich fields).
+	updateRec := doRequest(t, h, http.MethodPut, "/api/events/"+created.Event.ID, map[string]any{
+		"title":       "Design Sync",
+		"start_at":    "2026-06-15T16:00:00Z",
+		"end_at":      "2026-06-15T17:30:00Z",
+		"location":    "Room 204",
+		"meeting_url": "https://meet.example.com/updated",
+		"color":       "",
+	}, memberHeaders(aliceID, "alice", "member"))
+	if updateRec.Code != http.StatusOK {
+		t.Fatalf("PUT event status = %d, want 200: %s", updateRec.Code, updateRec.Body.String())
+	}
+
+	var updated struct {
+		Event struct {
+			Location   string `json:"location"`
+			MeetingURL string `json:"meeting_url"`
+			Color      string `json:"color"`
+			StartAt    string `json:"start_at"`
+			EndAt      string `json:"end_at"`
+		} `json:"event"`
+	}
+	_ = json.NewDecoder(updateRec.Body).Decode(&updated)
+	if updated.Event.Location != "Room 204" || updated.Event.MeetingURL != "https://meet.example.com/updated" || updated.Event.Color != "" {
+		t.Fatalf("expected updated rich fields, got %+v", updated.Event)
+	}
+	if !strings.HasPrefix(updated.Event.StartAt, "2026-06-15T16:00:00") || !strings.HasPrefix(updated.Event.EndAt, "2026-06-15T17:30:00") {
+		t.Fatalf("expected updated start/end times, got %s - %s", updated.Event.StartAt, updated.Event.EndAt)
+	}
+
+	// Invalid meeting_url scheme is rejected.
+	badURLRec := doRequest(t, h, http.MethodPost, "/api/events", map[string]any{
+		"title":       "Bad URL",
+		"start_at":    "2026-06-15T14:00:00Z",
+		"end_at":      "2026-06-15T15:00:00Z",
+		"meeting_url": "javascript:alert(1)",
+	}, memberHeaders(aliceID, "alice", "member"))
+	if badURLRec.Code != http.StatusBadRequest {
+		t.Fatalf("POST invalid meeting_url status = %d, want 400", badURLRec.Code)
+	}
+
+	// Invalid hex color is rejected.
+	badColorRec := doRequest(t, h, http.MethodPost, "/api/events", map[string]any{
+		"title":    "Bad Color",
+		"start_at": "2026-06-15T14:00:00Z",
+		"end_at":   "2026-06-15T15:00:00Z",
+		"color":    "not-a-hex",
+	}, memberHeaders(aliceID, "alice", "member"))
+	if badColorRec.Code != http.StatusBadRequest {
+		t.Fatalf("POST invalid color status = %d, want 400", badColorRec.Code)
+	}
+}

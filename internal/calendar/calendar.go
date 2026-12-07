@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -57,7 +58,7 @@ func (r RecurrenceRule) isValid() bool {
 }
 
 const eventSelectColumns = `e.id::text, e.calendar_id::text, c.name, c.color, e.owner_id::text, COALESCE(e.last_edited_by::text, ''), e.title, e.description,
-	e.start_at, e.end_at, e.all_day, e.timezone, COALESCE(e.visibility, c.visibility), e.visibility, e.recurrence, e.created_at, e.updated_at`
+	e.location, e.meeting_url, e.color, e.start_at, e.end_at, e.all_day, e.timezone, COALESCE(e.visibility, c.visibility), e.visibility, e.recurrence, e.created_at, e.updated_at`
 
 // Event represents a scheduled Calendar Event owned by a Member.
 type Event struct {
@@ -71,6 +72,9 @@ type Event struct {
 	LastEditedByName   string         `json:"last_edited_by_name,omitempty"`
 	Title              string         `json:"title"`
 	Description        string         `json:"description"`
+	Location           string         `json:"location"`
+	MeetingURL         string         `json:"meeting_url"`
+	Color              string         `json:"color"`
 	StartAt            time.Time      `json:"start_at"`
 	EndAt              time.Time      `json:"end_at"`
 	SeriesStartAt      *time.Time     `json:"series_start_at,omitempty"`
@@ -124,6 +128,9 @@ type eventInput struct {
 	CalendarID         string             `json:"calendar_id"`
 	Title              string             `json:"title"`
 	Description        string             `json:"description"`
+	Location           string             `json:"location"`
+	MeetingURL         string             `json:"meeting_url"`
+	Color              string             `json:"color"`
 	StartAt            time.Time          `json:"start_at"`
 	EndAt              time.Time          `json:"end_at"`
 	AllDay             bool               `json:"all_day"`
@@ -181,6 +188,21 @@ func decodeEventInput(w http.ResponseWriter, r *http.Request, defaultRecurrence 
 		return eventInput{}, false
 	}
 
+	req.Location = strings.TrimSpace(req.Location)
+	req.MeetingURL = strings.TrimSpace(req.MeetingURL)
+	if req.MeetingURL != "" {
+		u, err := url.Parse(req.MeetingURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			httpx.WriteError(w, http.StatusBadRequest, "invalid meeting_url")
+			return eventInput{}, false
+		}
+	}
+	req.Color = strings.TrimSpace(req.Color)
+	if req.Color != "" && !hexColorPattern.MatchString(req.Color) {
+		httpx.WriteError(w, http.StatusBadRequest, "invalid color")
+		return eventInput{}, false
+	}
+
 	return req, true
 }
 
@@ -197,6 +219,9 @@ func scanEvent(row pgx.Row) (Event, error) {
 		&ev.LastEditedBy,
 		&ev.Title,
 		&ev.Description,
+		&ev.Location,
+		&ev.MeetingURL,
+		&ev.Color,
 		&ev.StartAt,
 		&ev.EndAt,
 		&ev.AllDay,
@@ -402,10 +427,10 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 
 	var id string
 	err := h.pool.QueryRow(r.Context(), `
-		INSERT INTO events (calendar_id, owner_id, last_edited_by, title, description, start_at, end_at, all_day, timezone, visibility, recurrence)
-		VALUES ($1, $2, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		INSERT INTO events (calendar_id, owner_id, last_edited_by, title, description, location, meeting_url, color, start_at, end_at, all_day, timezone, visibility, recurrence)
+		VALUES ($1, $2, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 		RETURNING id::text`,
-		cal.ID, member.ID, req.Title, req.Description, req.StartAt, req.EndAt, req.AllDay, req.Timezone, visOverride, string(req.Recurrence),
+		cal.ID, member.ID, req.Title, req.Description, req.Location, req.MeetingURL, req.Color, req.StartAt, req.EndAt, req.AllDay, req.Timezone, visOverride, string(req.Recurrence),
 	).Scan(&id)
 	if err != nil {
 		httpx.WriteError(w, http.StatusInternalServerError, "database error")
@@ -510,16 +535,19 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		SET calendar_id = $2,
 		    title = $3,
 		    description = $4,
-		    start_at = $5,
-		    end_at = $6,
-		    all_day = $7,
-		    timezone = $8,
-		    visibility = $9,
-		    recurrence = $10,
-		    last_edited_by = $11,
+		    location = $5,
+		    meeting_url = $6,
+		    color = $7,
+		    start_at = $8,
+		    end_at = $9,
+		    all_day = $10,
+		    timezone = $11,
+		    visibility = $12,
+		    recurrence = $13,
+		    last_edited_by = $14,
 		    updated_at = now()
 		WHERE id = $1`,
-		id, targetCalID, req.Title, req.Description, req.StartAt, req.EndAt, req.AllDay, req.Timezone, visOverride, string(req.Recurrence), member.ID,
+		id, targetCalID, req.Title, req.Description, req.Location, req.MeetingURL, req.Color, req.StartAt, req.EndAt, req.AllDay, req.Timezone, visOverride, string(req.Recurrence), member.ID,
 	); err != nil {
 		httpx.WriteError(w, http.StatusInternalServerError, "database error")
 		return

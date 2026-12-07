@@ -1,6 +1,6 @@
 export type EventVisibility = "private" | "household_view" | "household_edit";
 export type RecurrenceRule = "none" | "daily" | "weekly" | "monthly" | "yearly";
-export type CalendarMode = "month" | "week" | "day";
+export type CalendarMode = "day" | "3day" | "work_week" | "week" | "month" | "agenda" | "year";
 
 export interface Calendar {
   id: string;
@@ -32,6 +32,9 @@ export interface CalendarEvent {
   last_edited_by_name?: string;
   title: string;
   description: string;
+  location?: string;
+  meeting_url?: string;
+  color?: string;
   start_at: string;
   end_at: string;
   series_start_at?: string;
