@@ -1,5 +1,58 @@
+CREATE TABLE IF NOT EXISTS calendars (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    owner_id UUID NOT NULL,
+    name TEXT NOT NULL,
+    color TEXT NOT NULL DEFAULT '#1d4ed8',
+    visibility TEXT NOT NULL DEFAULT 'private' CHECK (visibility IN ('private', 'household_view', 'household_edit')),
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    is_visible BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_calendars_owner_id ON calendars(owner_id);
+CREATE INDEX IF NOT EXISTS idx_calendars_visibility ON calendars(visibility);
+
 ALTER TABLE events
+    ADD COLUMN IF NOT EXISTS calendar_id UUID REFERENCES calendars(id) ON DELETE CASCADE,
     ADD COLUMN IF NOT EXISTS rrule TEXT NOT NULL DEFAULT '';
+
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_name = 'events' AND column_name = 'visibility' AND is_nullable = 'NO'
+    ) THEN
+        ALTER TABLE events ALTER COLUMN visibility DROP NOT NULL;
+    END IF;
+
+    INSERT INTO calendars (owner_id, name)
+    SELECT DISTINCT e.owner_id, 'Personal'
+    FROM events e
+    WHERE e.calendar_id IS NULL
+      AND NOT EXISTS (SELECT 1 FROM calendars c WHERE c.owner_id = e.owner_id);
+
+    UPDATE events e
+    SET calendar_id = (
+        SELECT c.id
+        FROM calendars c
+        WHERE c.owner_id = e.owner_id
+        ORDER BY c.sort_order ASC, c.created_at ASC
+        LIMIT 1
+    )
+    WHERE e.calendar_id IS NULL;
+
+    IF EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_name = 'events' AND column_name = 'calendar_id' AND is_nullable = 'YES'
+    ) THEN
+        ALTER TABLE events ALTER COLUMN calendar_id SET NOT NULL;
+    END IF;
+END $$;
+
+CREATE INDEX IF NOT EXISTS idx_events_calendar_id ON events(calendar_id);
 
 DO $$
 BEGIN
