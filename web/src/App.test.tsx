@@ -1597,4 +1597,296 @@ describe("Ollin Calendar App", () => {
       expect(exportUrls).toContain("/api/ics/export?calendar_id=cal-work");
     });
   });
+
+  it("renders live NLP preview chips in Quick-Add and creates Events and Tasks on submit", async () => {
+    const createdEvents: Record<string, unknown>[] = [];
+    const createdTasks: Record<string, unknown>[] = [];
+    const eventsStore: Record<string, unknown>[] = [];
+    const tasksStore: Record<string, unknown>[] = [];
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+
+      if (url === "/api/me") return new Response(JSON.stringify({ member: alice }), { status: 200 });
+      if (url === "/api/members") return new Response(JSON.stringify({ members: [alice] }), { status: 200 });
+      if (url === "/api/appearance") {
+        return new Response(
+          JSON.stringify({
+            appearance: {
+              member_id: alice.id,
+              theme: "chrono-editorial",
+              accent_color: "",
+              density: "comfortable",
+              clock_format: "12h",
+              week_start_day: "sunday",
+              working_hours_start: "09:00",
+              working_hours_end: "17:00",
+              dim_weekends: true,
+              show_declined_events: true,
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url === "/api/calendars" && method === "GET") {
+        return new Response(
+          JSON.stringify({
+            calendars: [
+              { id: "cal-personal", owner_id: alice.id, owner_name: "alice", name: "Personal", color: "#1d4ed8", visibility: "private", sort_order: 0, is_visible: true },
+              { id: "cal-work", owner_id: alice.id, owner_name: "alice", name: "Work", color: "#0f766e", visibility: "private", sort_order: 1, is_visible: true },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url === "/api/tasks" && method === "GET") {
+        return new Response(JSON.stringify({ tasks: tasksStore }), { status: 200 });
+      }
+      if (url === "/api/tasks" && method === "POST") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        createdTasks.push(body);
+        const newTask = {
+          id: `task-${tasksStore.length + 1}`,
+          owner_id: alice.id,
+          title: body.title,
+          priority: body.priority ?? "medium",
+          due_date: body.due_date ?? null,
+          duration_minutes: body.duration_minutes ?? 30,
+          completed: false,
+          completed_at: null,
+          calendar_id: null,
+          scheduled_start: null,
+          scheduled_end: null,
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        };
+        tasksStore.unshift(newTask);
+        return new Response(JSON.stringify({ task: newTask }), { status: 201 });
+      }
+      if (url.startsWith("/api/events?") && method === "GET") {
+        return new Response(JSON.stringify({ events: eventsStore }), { status: 200 });
+      }
+      if (url === "/api/events" && method === "POST") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        createdEvents.push(body);
+        const newEvent = {
+          id: `evt-${eventsStore.length + 1}`,
+          calendar_id: body.calendar_id,
+          calendar_name: "Work",
+          calendar_color: "#0f766e",
+          owner_id: alice.id,
+          title: body.title,
+          description: body.description ?? "",
+          location: body.location ?? "",
+          meeting_url: "",
+          color: "",
+          start_at: body.start_at,
+          end_at: body.end_at,
+          all_day: body.all_day ?? false,
+          timezone: "UTC",
+          visibility: "private",
+          rrule: body.rrule ?? "",
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        };
+        eventsStore.push(newEvent);
+        return new Response(JSON.stringify({ event: newEvent }), { status: 201 });
+      }
+      return new Response(JSON.stringify({ error: "not found" }), { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const user = userEvent.setup();
+    render(<App />);
+    expect(await screen.findByText("Ollin Calendar")).toBeInTheDocument();
+
+    const quickAddInput = screen.getByLabelText("Quick add event or task");
+    await user.type(quickAddInput, "Team sync today at 2pm for 30m #Work @Zoom");
+
+    const preview = screen.getByLabelText("Quick add preview");
+    expect(within(preview).getByText("Title: Team sync")).toBeInTheDocument();
+    expect(within(preview).getByText("#Work")).toBeInTheDocument();
+    expect(within(preview).getByText("@Zoom")).toBeInTheDocument();
+    expect(within(preview).getByText("30m")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Add Event" }));
+    await waitFor(() => {
+      expect(createdEvents).toHaveLength(1);
+    });
+    expect(createdEvents[0]).toMatchObject({
+      title: "Team sync",
+      calendar_id: "cal-work",
+      location: "Zoom",
+      all_day: false,
+    });
+    expect(await screen.findByText("Team sync")).toBeInTheDocument();
+
+    await user.type(quickAddInput, "todo: Buy milk tomorrow for 15m");
+    const taskPreview = screen.getByLabelText("Quick add preview");
+    expect(within(taskPreview).getByText("Task")).toBeInTheDocument();
+    expect(within(taskPreview).getByText("Title: Buy milk")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Add Task" }));
+
+    await waitFor(() => {
+      expect(createdTasks).toHaveLength(1);
+    });
+    expect(createdTasks[0]).toMatchObject({
+      title: "Buy milk",
+      duration_minutes: 15,
+    });
+    expect(await screen.findByText("Buy milk")).toBeInTheDocument();
+  });
+
+  it("supports Cmd+K / Ctrl+K Command Palette for jumping to dates, switching views, toggling calendars, switching themes, and focusing Quick-Add", async () => {
+    const today = new Date();
+    const todayISO = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
+    const appearanceUpdates: Record<string, unknown>[] = [];
+    let currentTheme = "chrono-editorial";
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+
+      if (url === "/api/me") return new Response(JSON.stringify({ member: alice }), { status: 200 });
+      if (url === "/api/members") return new Response(JSON.stringify({ members: [alice] }), { status: 200 });
+      if (url === "/api/appearance" && method === "GET") {
+        return new Response(
+          JSON.stringify({
+            appearance: {
+              member_id: alice.id,
+              theme: currentTheme,
+              accent_color: "",
+              density: "comfortable",
+              clock_format: "12h",
+              week_start_day: "sunday",
+              working_hours_start: "09:00",
+              working_hours_end: "17:00",
+              dim_weekends: true,
+              show_declined_events: true,
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url === "/api/appearance" && method === "PUT") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        appearanceUpdates.push(body);
+        currentTheme = String(body.theme ?? currentTheme);
+        return new Response(
+          JSON.stringify({
+            appearance: {
+              member_id: alice.id,
+              theme: currentTheme,
+              accent_color: "",
+              density: "comfortable",
+              clock_format: "12h",
+              week_start_day: "sunday",
+              working_hours_start: "09:00",
+              working_hours_end: "17:00",
+              dim_weekends: true,
+              show_declined_events: true,
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url === "/api/calendars" && method === "GET") {
+        return new Response(
+          JSON.stringify({
+            calendars: [
+              { id: "cal-work", owner_id: alice.id, owner_name: "alice", name: "Work", color: "#0f766e", visibility: "private", sort_order: 0, is_visible: true },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.startsWith("/api/calendars/") && method === "PUT") {
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      if (url === "/api/tasks" && method === "GET") {
+        return new Response(JSON.stringify({ tasks: [] }), { status: 200 });
+      }
+      if (url.startsWith("/api/events?") && method === "GET") {
+        return new Response(
+          JSON.stringify({
+            events: [
+              {
+                id: "evt-work-1",
+                calendar_id: "cal-work",
+                calendar_name: "Work",
+                calendar_color: "#0f766e",
+                owner_id: alice.id,
+                title: "Work Standup",
+                description: "",
+                start_at: `${todayISO}T15:00:00Z`,
+                end_at: `${todayISO}T16:00:00Z`,
+                all_day: false,
+                timezone: "UTC",
+                visibility: "private",
+                created_at: new Date().toISOString(),
+                updated_at: new Date().toISOString(),
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ error: "not found" }), { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const user = userEvent.setup();
+    render(<App />);
+    expect(await screen.findByText("Work Standup")).toBeInTheDocument();
+
+    // 1. Ctrl+K opens Command Palette -> switch to Day view
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    let search = await screen.findByLabelText("Command palette search");
+    await user.type(search, "Day view");
+    await user.click(screen.getByRole("button", { name: /Switch to Day view/i }));
+    expect(screen.getByLabelText("Secondary timezone")).toBeInTheDocument();
+
+    // 2. Cmd+K -> jump to explicit date 2026-12-25
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    search = await screen.findByLabelText("Command palette search");
+    await user.type(search, "2026-12-25");
+    await user.click(screen.getByRole("button", { name: /Jump to .*2026-12-25/i }));
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent(/December 25, 2026/);
+    });
+
+    // 3. Cmd+K -> Go to Today, then Hide Work calendar
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    search = await screen.findByLabelText("Command palette search");
+    await user.type(search, "Go to Today");
+    await user.click(screen.getByRole("button", { name: /Go to Today/i }));
+    expect(await screen.findByText("Work Standup")).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    search = await screen.findByLabelText("Command palette search");
+    await user.type(search, "Hide calendar: Work");
+    await user.click(screen.getByRole("button", { name: /Hide calendar: Work/i }));
+    await waitFor(() => {
+      expect(screen.queryByText("Work Standup")).not.toBeInTheDocument();
+    });
+
+    // 4. Cmd+K -> Switch theme to Midnight Obsidian
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    search = await screen.findByLabelText("Command palette search");
+    await user.type(search, "Midnight Obsidian");
+    await user.click(screen.getByRole("button", { name: /Theme: Midnight Obsidian/i }));
+    await waitFor(() => {
+      expect(appearanceUpdates.some((u) => u.theme === "midnight-obsidian")).toBe(true);
+    });
+
+    // 5. Cmd+K -> Invoke Quick Add (focuses Quick-Add input)
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    search = await screen.findByLabelText("Command palette search");
+    await user.type(search, "Quick Add");
+    await user.click(screen.getByRole("button", { name: /Quick Add Event or Task/i }));
+    await waitFor(() => {
+      expect(screen.getByLabelText("Quick add event or task")).toHaveFocus();
+    });
+  });
 });

@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AppearanceProfile,
+  CURATED_THEMES,
   DEFAULT_APPEARANCE_PROFILE,
   WeekStartDay,
   rotateWeekdays,
@@ -28,8 +29,10 @@ import { CalendarSidebar } from "./CalendarSidebar";
 import { CommandPalette, CommandPaletteItem } from "./CommandPalette";
 import { EventInspector } from "./EventInspector";
 import { IcsModalMode, IcsTransferModal } from "./IcsTransferModal";
+import { QuickAddBar } from "./QuickAddBar";
 import { TimeGridView } from "./TimeGridView";
 import { YearView } from "./YearView";
+import { ParsedQuickAdd, parseLocalDateString, parseQuickAdd } from "../utils/quickAddParser";
 
 export type { Calendar, CalendarEvent, CalendarMember, CalendarMode, EventVisibility, RecurrenceScope };
 
@@ -39,6 +42,7 @@ interface CalendarViewProps {
   initialDate?: Date;
   sidebarOpen?: boolean;
   appearance?: AppearanceProfile;
+  onChangeAppearance?: (patch: Partial<AppearanceProfile>) => void | Promise<void>;
 }
 
 const WEEKDAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -137,6 +141,7 @@ export function CalendarView({
   initialDate,
   sidebarOpen = true,
   appearance = DEFAULT_APPEARANCE_PROFILE,
+  onChangeAppearance,
 }: CalendarViewProps) {
   const [mode, setMode] = useState<CalendarMode>("month");
   const [anchorDate, setAnchorDate] = useState<Date>(() => initialDate ?? new Date());
@@ -157,6 +162,7 @@ export function CalendarView({
   const [busyBlocks, setBusyBlocks] = useState<BusyBlock[]>([]);
   const [icsModalMode, setIcsModalMode] = useState<IcsModalMode>(null);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const quickAddInputRef = useRef<HTMLInputElement | null>(null);
   const [secondaryTimezone, setSecondaryTimezone] = useState<string>(() => {
     try {
       return window.localStorage.getItem("ollin-calendar-secondary-tz") ?? "";
@@ -489,6 +495,52 @@ export function CalendarView({
     await loadEvents();
   }
 
+  async function handleQuickAddEvent(parsed: ParsedQuickAdd) {
+    const fallbackCal =
+      calendars.find((c) => c.owner_id === currentMember.id && !hiddenCalendarIds.has(c.id)) ??
+      calendars.find((c) => c.owner_id === currentMember.id) ??
+      calendars[0];
+    const targetCalendarId = parsed.calendarId ?? fallbackCal?.id;
+    const targetCal = calendars.find((c) => c.id === targetCalendarId);
+
+    const dateStr = parsed.date ?? toLocalDateInput(anchorDate);
+    const isAllDay = parsed.startTimeMinutes === null;
+    const startISO = isAllDay
+      ? new Date(`${dateStr}T00:00:00Z`).toISOString()
+      : (parsed.startAt ?? new Date(anchorDate)).toISOString();
+    const endISO = isAllDay
+      ? new Date(`${dateStr}T23:59:59Z`).toISOString()
+      : (parsed.endAt ?? new Date((parsed.startAt ?? new Date(anchorDate)).getTime() + 60 * 60_000)).toISOString();
+
+    await handleSaveEvent(
+      {
+        calendar_id: targetCalendarId,
+        title: parsed.title,
+        description: "",
+        location: parsed.location ?? "",
+        meeting_url: "",
+        color: "",
+        start_at: startISO,
+        end_at: endISO,
+        all_day: isAllDay,
+        timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+        visibility: targetCal?.visibility ?? "private",
+        visibility_override: null,
+        rrule: parsed.rrule,
+      },
+      null,
+    );
+  }
+
+  async function handleQuickAddTask(parsed: ParsedQuickAdd) {
+    await handleCreateTask({
+      title: parsed.title,
+      priority: "medium",
+      due_date: parsed.date,
+      duration_minutes: parsed.durationMinutes ?? 30,
+    });
+  }
+
   async function handleDeleteEvent(id: string, scope?: RecurrenceScope, occurrenceAt?: string) {
     const params = new URLSearchParams();
     if (scope) params.set("scope", scope);
@@ -684,6 +736,72 @@ export function CalendarView({
   const commandPaletteItems = useMemo<CommandPaletteItem[]>(
     () => [
       {
+        id: "quick-add",
+        section: "Create",
+        label: "Quick Add Event or Task…",
+        keywords: "quick add nlp event task todo create",
+        onSelect: () => {
+          setTimeout(() => quickAddInputRef.current?.focus(), 0);
+        },
+      },
+      {
+        id: "new-event",
+        section: "Event",
+        label: "New Event",
+        shortcut: "C",
+        keywords: "create add event inspector",
+        onSelect: () => openCreateInspector(),
+      },
+      {
+        id: "go-today",
+        section: "Navigate",
+        label: "Go to Today",
+        shortcut: "T",
+        keywords: "today current date jump",
+        onSelect: () => setAnchorDate(new Date()),
+      },
+      {
+        id: "go-tomorrow",
+        section: "Navigate",
+        label: "Go to Tomorrow",
+        keywords: "tomorrow date jump",
+        onSelect: () => setAnchorDate(addDays(new Date(), 1)),
+      },
+      {
+        id: "go-next-week",
+        section: "Navigate",
+        label: "Go to Next Week",
+        keywords: "next week date jump",
+        onSelect: () => setAnchorDate(addDays(new Date(), 7)),
+      },
+      ...VIEW_MODES.map((m) => ({
+        id: `view-${m.id}`,
+        section: "View",
+        label: `Switch to ${m.label} view`,
+        shortcut: m.shortcut,
+        keywords: `view ${m.label}`,
+        onSelect: () => setMode(m.id),
+      })),
+      ...calendars.map((cal) => {
+        const isHidden = hiddenCalendarIds.has(cal.id);
+        return {
+          id: `toggle-cal-${cal.id}`,
+          section: "Calendar",
+          label: `${isHidden ? "Show" : "Hide"} calendar: ${cal.name}`,
+          keywords: `toggle calendar show hide ${cal.name}`,
+          onSelect: () => handleToggleCalendar(cal),
+        };
+      }),
+      ...CURATED_THEMES.map((theme) => ({
+        id: `theme-${theme.id}`,
+        section: "Theme",
+        label: `Theme: ${theme.name}`,
+        keywords: `theme appearance ${theme.name} ${theme.polarity}`,
+        onSelect: () => {
+          void onChangeAppearance?.({ theme: theme.id });
+        },
+      })),
+      {
         id: "ics-import",
         section: "Calendar",
         label: "Import .ics file…",
@@ -697,32 +815,26 @@ export function CalendarView({
         keywords: "ics export download icalendar",
         onSelect: () => setIcsModalMode("export"),
       },
-      {
-        id: "new-event",
-        section: "Event",
-        label: "New Event",
-        shortcut: "C",
-        keywords: "create add event",
-        onSelect: () => openCreateInspector(),
-      },
-      {
-        id: "go-today",
-        section: "Navigate",
-        label: "Go to Today",
-        shortcut: "T",
-        keywords: "today current date",
-        onSelect: () => setAnchorDate(new Date()),
-      },
-      ...VIEW_MODES.map((m) => ({
-        id: `view-${m.id}`,
-        section: "View",
-        label: `Switch to ${m.label} view`,
-        shortcut: m.shortcut,
-        keywords: `view ${m.label}`,
-        onSelect: () => setMode(m.id),
-      })),
     ],
-    [openCreateInspector],
+    [openCreateInspector, calendars, hiddenCalendarIds, onChangeAppearance],
+  );
+
+  const getDynamicCommandItems = useCallback(
+    (query: string): CommandPaletteItem[] => {
+      const parsed = parseQuickAdd(query, { referenceDate: new Date() });
+      if (!parsed.date) return [];
+      const targetDate = parseLocalDateString(parsed.date);
+      return [
+        {
+          id: `jump-date-${parsed.date}`,
+          section: "Date",
+          label: `Jump to ${targetDate.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric", year: "numeric" })} (${parsed.date})`,
+          keywords: query,
+          onSelect: () => setAnchorDate(targetDate),
+        },
+      ];
+    },
+    [],
   );
 
   const headerLabel = useMemo(() => {
@@ -848,6 +960,14 @@ export function CalendarView({
             </button>
           </div>
         </div>
+
+        <QuickAddBar
+          calendars={calendars}
+          anchorDate={anchorDate}
+          inputRef={quickAddInputRef}
+          onCreateEvent={handleQuickAddEvent}
+          onCreateTask={handleQuickAddTask}
+        />
 
         {error && (
           <div className="bg-rose-50 border border-rose-200 text-rose-800 text-sm rounded-lg px-4 py-3">
@@ -1003,6 +1123,7 @@ export function CalendarView({
         open={commandPaletteOpen}
         onClose={() => setCommandPaletteOpen(false)}
         items={commandPaletteItems}
+        getDynamicItems={getDynamicCommandItems}
       />
     </div>
   );
