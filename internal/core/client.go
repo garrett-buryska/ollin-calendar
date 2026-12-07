@@ -18,19 +18,6 @@ type Member struct {
 	Role     string `json:"role"`
 }
 
-// AuditInput describes an Audit Entry submitted to Ollin Core.
-type AuditInput struct {
-	ActorID       string         `json:"actor_id,omitempty"`
-	ActorUsername string         `json:"actor_username,omitempty"`
-	Category      string         `json:"category"`
-	Action        string         `json:"action"`
-	TargetType    string         `json:"target_type,omitempty"`
-	TargetID      string         `json:"target_id,omitempty"`
-	TargetLabel   string         `json:"target_label,omitempty"`
-	Visibility    string         `json:"visibility,omitempty"`
-	Metadata      map[string]any `json:"metadata,omitempty"`
-}
-
 // Client communicates with Ollin Core's internal App API using OLLIN_APP_TOKEN.
 type Client struct {
 	baseURL string
@@ -84,17 +71,6 @@ func (c *Client) MemberUsernames(ctx context.Context) map[string]string {
 		out[m.ID] = m.Username
 	}
 	return out
-}
-
-// RecordAudit submits an Audit Entry to Ollin Core.
-func (c *Client) RecordAudit(ctx context.Context, input AuditInput) error {
-	if !c.Enabled() {
-		return nil
-	}
-	if err := c.doJSONRequest(ctx, http.MethodPost, "/api/internal/audit", input, nil); err != nil {
-		return fmt.Errorf("post audit entry: %w", err)
-	}
-	return nil
 }
 
 func (c *Client) doJSONRequest(ctx context.Context, method, path string, reqBody any, out any) error {

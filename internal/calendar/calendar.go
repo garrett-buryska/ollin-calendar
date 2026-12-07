@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"net/http"
 	"sort"
 	"strings"
@@ -57,28 +56,32 @@ func (r RecurrenceRule) isValid() bool {
 	}
 }
 
-const eventSelectColumns = `id::text, owner_id::text, COALESCE(last_edited_by::text, ''), title, description,
-	start_at, end_at, all_day, timezone, visibility, recurrence, created_at, updated_at`
+const eventSelectColumns = `e.id::text, e.calendar_id::text, c.name, c.color, e.owner_id::text, COALESCE(e.last_edited_by::text, ''), e.title, e.description,
+	e.start_at, e.end_at, e.all_day, e.timezone, COALESCE(e.visibility, c.visibility), e.visibility, e.recurrence, e.created_at, e.updated_at`
 
 // Event represents a scheduled Calendar Event owned by a Member.
 type Event struct {
-	ID               string         `json:"id"`
-	OwnerID          string         `json:"owner_id"`
-	OwnerName        string         `json:"owner_name,omitempty"`
-	LastEditedBy     string         `json:"last_edited_by,omitempty"`
-	LastEditedByName string         `json:"last_edited_by_name,omitempty"`
-	Title            string         `json:"title"`
-	Description      string         `json:"description"`
-	StartAt          time.Time      `json:"start_at"`
-	EndAt            time.Time      `json:"end_at"`
-	SeriesStartAt    *time.Time     `json:"series_start_at,omitempty"`
-	SeriesEndAt      *time.Time     `json:"series_end_at,omitempty"`
-	AllDay           bool           `json:"all_day"`
-	Timezone         string         `json:"timezone"`
-	Visibility       Visibility     `json:"visibility"`
-	Recurrence       RecurrenceRule `json:"recurrence"`
-	CreatedAt        time.Time      `json:"created_at"`
-	UpdatedAt        time.Time      `json:"updated_at"`
+	ID                 string         `json:"id"`
+	CalendarID         string         `json:"calendar_id"`
+	CalendarName       string         `json:"calendar_name,omitempty"`
+	CalendarColor      string         `json:"calendar_color,omitempty"`
+	OwnerID            string         `json:"owner_id"`
+	OwnerName          string         `json:"owner_name,omitempty"`
+	LastEditedBy       string         `json:"last_edited_by,omitempty"`
+	LastEditedByName   string         `json:"last_edited_by_name,omitempty"`
+	Title              string         `json:"title"`
+	Description        string         `json:"description"`
+	StartAt            time.Time      `json:"start_at"`
+	EndAt              time.Time      `json:"end_at"`
+	SeriesStartAt      *time.Time     `json:"series_start_at,omitempty"`
+	SeriesEndAt        *time.Time     `json:"series_end_at,omitempty"`
+	AllDay             bool           `json:"all_day"`
+	Timezone           string         `json:"timezone"`
+	Visibility         Visibility     `json:"visibility"`
+	VisibilityOverride *Visibility    `json:"visibility_override"`
+	Recurrence         RecurrenceRule `json:"recurrence"`
+	CreatedAt          time.Time      `json:"created_at"`
+	UpdatedAt          time.Time      `json:"updated_at"`
 }
 
 // Handler serves HTTP endpoints for Calendar Events.
@@ -92,24 +95,52 @@ func NewHandler(pool *pgxpool.Pool, coreClient *core.Client) *Handler {
 	return &Handler{pool: pool, core: coreClient}
 }
 
-type eventInput struct {
-	Title       string         `json:"title"`
-	Description string         `json:"description"`
-	StartAt     time.Time      `json:"start_at"`
-	EndAt       time.Time      `json:"end_at"`
-	AllDay      bool           `json:"all_day"`
-	Timezone    string         `json:"timezone"`
-	Visibility  Visibility     `json:"visibility"`
-	Recurrence  RecurrenceRule `json:"recurrence"`
+type nullableVisibility struct {
+	Set   bool
+	Value *Visibility
 }
 
-func decodeEventInput(w http.ResponseWriter, r *http.Request, defaultVisibility Visibility, defaultRecurrence RecurrenceRule) (eventInput, bool) {
+func (n *nullableVisibility) UnmarshalJSON(data []byte) error {
+	n.Set = true
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "null" {
+		n.Value = nil
+		return nil
+	}
+	var s string
+	if err := json.Unmarshal(data, &s); err != nil {
+		return err
+	}
+	if strings.TrimSpace(s) == "" {
+		n.Value = nil
+		return nil
+	}
+	v := Visibility(s)
+	n.Value = &v
+	return nil
+}
+
+type eventInput struct {
+	CalendarID         string             `json:"calendar_id"`
+	Title              string             `json:"title"`
+	Description        string             `json:"description"`
+	StartAt            time.Time          `json:"start_at"`
+	EndAt              time.Time          `json:"end_at"`
+	AllDay             bool               `json:"all_day"`
+	Timezone           string             `json:"timezone"`
+	Visibility         Visibility         `json:"visibility"`
+	VisibilityOverride nullableVisibility `json:"visibility_override"`
+	Recurrence         RecurrenceRule     `json:"recurrence"`
+}
+
+func decodeEventInput(w http.ResponseWriter, r *http.Request, defaultRecurrence RecurrenceRule) (eventInput, bool) {
 	var req eventInput
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 		httpx.WriteError(w, http.StatusBadRequest, "invalid request body")
 		return eventInput{}, false
 	}
 
+	req.CalendarID = strings.TrimSpace(req.CalendarID)
 	req.Title = strings.TrimSpace(req.Title)
 	if req.Title == "" {
 		httpx.WriteError(w, http.StatusBadRequest, "title is required")
@@ -133,11 +164,12 @@ func decodeEventInput(w http.ResponseWriter, r *http.Request, defaultVisibility 
 		return eventInput{}, false
 	}
 
-	if req.Visibility == "" {
-		req.Visibility = defaultVisibility
-	}
-	if !req.Visibility.isValid() {
+	if req.Visibility != "" && !req.Visibility.isValid() {
 		httpx.WriteError(w, http.StatusBadRequest, "invalid visibility")
+		return eventInput{}, false
+	}
+	if req.VisibilityOverride.Set && req.VisibilityOverride.Value != nil && !req.VisibilityOverride.Value.isValid() {
+		httpx.WriteError(w, http.StatusBadRequest, "invalid visibility_override")
 		return eventInput{}, false
 	}
 
@@ -155,8 +187,12 @@ func decodeEventInput(w http.ResponseWriter, r *http.Request, defaultVisibility 
 func scanEvent(row pgx.Row) (Event, error) {
 	var ev Event
 	var vis, rec string
+	var visOverride *string
 	err := row.Scan(
 		&ev.ID,
+		&ev.CalendarID,
+		&ev.CalendarName,
+		&ev.CalendarColor,
 		&ev.OwnerID,
 		&ev.LastEditedBy,
 		&ev.Title,
@@ -166,11 +202,16 @@ func scanEvent(row pgx.Row) (Event, error) {
 		&ev.AllDay,
 		&ev.Timezone,
 		&vis,
+		&visOverride,
 		&rec,
 		&ev.CreatedAt,
 		&ev.UpdatedAt,
 	)
 	ev.Visibility = Visibility(vis)
+	if visOverride != nil {
+		v := Visibility(*visOverride)
+		ev.VisibilityOverride = &v
+	}
 	ev.Recurrence = RecurrenceRule(rec)
 	ev.StartAt = ev.StartAt.UTC()
 	ev.EndAt = ev.EndAt.UTC()
@@ -189,25 +230,6 @@ func (h *Handler) populateMemberNames(ctx context.Context, member auth.Member, e
 				ev.LastEditedByName = name
 			}
 		}
-	}
-}
-
-func (h *Handler) emitAudit(ctx context.Context, member auth.Member, action, targetID, targetLabel string, vis Visibility, meta map[string]any) {
-	if !h.core.Enabled() {
-		return
-	}
-	if err := h.core.RecordAudit(ctx, core.AuditInput{
-		ActorID:       member.ID,
-		ActorUsername: member.Username,
-		Category:      "event",
-		Action:        action,
-		TargetType:    "event",
-		TargetID:      targetID,
-		TargetLabel:   targetLabel,
-		Visibility:    string(vis),
-		Metadata:      meta,
-	}); err != nil {
-		log.Printf("ollin-calendar: failed to record audit %s for event %s: %v", action, targetID, err)
 	}
 }
 
@@ -241,18 +263,38 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 
 	query := `
 		SELECT ` + eventSelectColumns + `
-		FROM events
-		WHERE (owner_id = $1 OR visibility IN ('household_view', 'household_edit'))`
+		FROM events e
+		JOIN calendars c ON c.id = e.calendar_id
+		WHERE (e.owner_id = $1 OR COALESCE(e.visibility, c.visibility) IN ('household_view', 'household_edit'))`
 	args := []any{member.ID}
+	if rawCalIDs := strings.TrimSpace(r.URL.Query().Get("calendar_ids")); rawCalIDs != "" {
+		parts := strings.Split(rawCalIDs, ",")
+		calIDs := make([]string, 0, len(parts))
+		for _, p := range parts {
+			p = strings.TrimSpace(p)
+			if p == "" {
+				continue
+			}
+			if _, err := uuid.Parse(p); err != nil {
+				httpx.WriteError(w, http.StatusBadRequest, "invalid calendar_ids")
+				return
+			}
+			calIDs = append(calIDs, p)
+		}
+		if len(calIDs) > 0 {
+			args = append(args, calIDs)
+			query += fmt.Sprintf(` AND e.calendar_id = ANY($%d::uuid[])`, len(args))
+		}
+	}
 	if hasStart {
 		args = append(args, rangeStart)
-		query += fmt.Sprintf(` AND (end_at >= $%d OR recurrence <> 'none')`, len(args))
+		query += fmt.Sprintf(` AND (e.end_at >= $%d OR e.recurrence <> 'none')`, len(args))
 	}
 	if hasEnd {
 		args = append(args, rangeEnd)
-		query += fmt.Sprintf(` AND start_at <= $%d`, len(args))
+		query += fmt.Sprintf(` AND e.start_at <= $%d`, len(args))
 	}
-	query += ` ORDER BY start_at ASC, id ASC`
+	query += ` ORDER BY e.start_at ASC, e.id ASC`
 
 	rows, err := h.pool.Query(r.Context(), query, args...)
 	if err != nil {
@@ -302,30 +344,58 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	req, ok := decodeEventInput(w, r, VisibilityPrivate, RecurrenceNone)
+	req, ok := decodeEventInput(w, r, RecurrenceNone)
 	if !ok {
 		return
 	}
 
-	row := h.pool.QueryRow(r.Context(), `
-		INSERT INTO events (owner_id, last_edited_by, title, description, start_at, end_at, all_day, timezone, visibility, recurrence)
-		VALUES ($1, $1, $2, $3, $4, $5, $6, $7, $8, $9)
-		RETURNING `+eventSelectColumns,
-		member.ID, req.Title, req.Description, req.StartAt, req.EndAt, req.AllDay, req.Timezone, string(req.Visibility), string(req.Recurrence),
-	)
-	ev, err := scanEvent(row)
+	var cal Calendar
+	if req.CalendarID == "" {
+		var err error
+		cal, err = h.ensureDefaultCalendar(r.Context(), member.ID)
+		if err != nil {
+			httpx.WriteError(w, http.StatusInternalServerError, "database error")
+			return
+		}
+	} else {
+		var ok bool
+		cal, ok = h.loadCalendarByID(w, r, req.CalendarID)
+		if !ok {
+			return
+		}
+		if cal.OwnerID != member.ID && cal.Visibility != VisibilityHouseholdEdit {
+			httpx.WriteError(w, http.StatusForbidden, "forbidden")
+			return
+		}
+	}
+
+	var visOverride *string
+	if req.VisibilityOverride.Set {
+		if req.VisibilityOverride.Value != nil {
+			s := string(*req.VisibilityOverride.Value)
+			visOverride = &s
+		}
+	} else if req.Visibility != "" && req.Visibility != cal.Visibility {
+		s := string(req.Visibility)
+		visOverride = &s
+	}
+
+	var id string
+	err := h.pool.QueryRow(r.Context(), `
+		INSERT INTO events (calendar_id, owner_id, last_edited_by, title, description, start_at, end_at, all_day, timezone, visibility, recurrence)
+		VALUES ($1, $2, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		RETURNING id::text`,
+		cal.ID, member.ID, req.Title, req.Description, req.StartAt, req.EndAt, req.AllDay, req.Timezone, visOverride, string(req.Recurrence),
+	).Scan(&id)
 	if err != nil {
 		httpx.WriteError(w, http.StatusInternalServerError, "database error")
 		return
 	}
-	h.populateMemberNames(r.Context(), member, &ev)
-
-	if ev.Visibility != VisibilityPrivate {
-		h.emitAudit(r.Context(), member, "event.created", ev.ID, ev.Title, ev.Visibility, map[string]any{
-			"visibility": string(ev.Visibility),
-			"recurrence": string(ev.Recurrence),
-		})
+	ev, ok := h.loadEventByID(w, r, id)
+	if !ok {
+		return
 	}
+	h.populateMemberNames(r.Context(), member, &ev)
 
 	httpx.WriteJSON(w, http.StatusCreated, map[string]any{"event": ev})
 }
@@ -335,7 +405,11 @@ func (h *Handler) loadEventByID(w http.ResponseWriter, r *http.Request, id strin
 		httpx.WriteError(w, http.StatusBadRequest, "invalid event id")
 		return Event{}, false
 	}
-	ev, err := scanEvent(h.pool.QueryRow(r.Context(), `SELECT `+eventSelectColumns+` FROM events WHERE id = $1`, id))
+	ev, err := scanEvent(h.pool.QueryRow(r.Context(), `
+		SELECT `+eventSelectColumns+`
+		FROM events e
+		JOIN calendars c ON c.id = e.calendar_id
+		WHERE e.id = $1`, id))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			httpx.WriteError(w, http.StatusNotFound, "event not found")
@@ -360,9 +434,6 @@ func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if ev.OwnerID != member.ID && ev.Visibility == VisibilityPrivate {
-		h.emitAudit(r.Context(), member, "event.access_denied", ev.ID, ev.Title, ev.Visibility, map[string]any{
-			"operation": "get",
-		})
 		httpx.WriteError(w, http.StatusForbidden, "forbidden")
 		return
 	}
@@ -385,59 +456,87 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if existing.OwnerID != member.ID && existing.Visibility != VisibilityHouseholdEdit {
-		h.emitAudit(r.Context(), member, "event.access_denied", existing.ID, existing.Title, existing.Visibility, map[string]any{
-			"operation": "update",
-		})
 		httpx.WriteError(w, http.StatusForbidden, "forbidden")
 		return
 	}
 
-	req, ok := decodeEventInput(w, r, existing.Visibility, existing.Recurrence)
+	req, ok := decodeEventInput(w, r, existing.Recurrence)
 	if !ok {
 		return
 	}
 
-	if existing.OwnerID != member.ID && req.Visibility != existing.Visibility {
-		h.emitAudit(r.Context(), member, "event.access_denied", existing.ID, existing.Title, existing.Visibility, map[string]any{
-			"operation": "change_visibility",
-		})
+	targetCalID := existing.CalendarID
+	if req.CalendarID != "" && req.CalendarID != existing.CalendarID {
+		if existing.OwnerID != member.ID {
+			httpx.WriteError(w, http.StatusForbidden, "only the owner can move an event to another calendar")
+			return
+		}
+		targetCal, ok := h.loadCalendarByID(w, r, req.CalendarID)
+		if !ok {
+			return
+		}
+		if targetCal.OwnerID != member.ID && targetCal.Visibility != VisibilityHouseholdEdit {
+			httpx.WriteError(w, http.StatusForbidden, "forbidden")
+			return
+		}
+		targetCalID = targetCal.ID
+	}
+
+	var visOverride *string
+	if existing.VisibilityOverride != nil {
+		s := string(*existing.VisibilityOverride)
+		visOverride = &s
+	}
+
+	visibilityChanged := false
+	if req.VisibilityOverride.Set {
+		if req.VisibilityOverride.Value == nil {
+			if visOverride != nil {
+				visibilityChanged = true
+			}
+			visOverride = nil
+		} else {
+			s := string(*req.VisibilityOverride.Value)
+			if visOverride == nil || *visOverride != s {
+				visibilityChanged = true
+			}
+			visOverride = &s
+		}
+	} else if req.Visibility != "" && req.Visibility != existing.Visibility {
+		visibilityChanged = true
+		s := string(req.Visibility)
+		visOverride = &s
+	}
+
+	if existing.OwnerID != member.ID && visibilityChanged {
 		httpx.WriteError(w, http.StatusForbidden, "only the owner can change visibility")
 		return
 	}
 
-	row := h.pool.QueryRow(r.Context(), `
+	if _, err := h.pool.Exec(r.Context(), `
 		UPDATE events
-		SET title = $2,
-		    description = $3,
-		    start_at = $4,
-		    end_at = $5,
-		    all_day = $6,
-		    timezone = $7,
-		    visibility = $8,
-		    recurrence = $9,
-		    last_edited_by = $10,
+		SET calendar_id = $2,
+		    title = $3,
+		    description = $4,
+		    start_at = $5,
+		    end_at = $6,
+		    all_day = $7,
+		    timezone = $8,
+		    visibility = $9,
+		    recurrence = $10,
+		    last_edited_by = $11,
 		    updated_at = now()
-		WHERE id = $1
-		RETURNING `+eventSelectColumns,
-		id, req.Title, req.Description, req.StartAt, req.EndAt, req.AllDay, req.Timezone, string(req.Visibility), string(req.Recurrence), member.ID,
-	)
-	updated, err := scanEvent(row)
-	if err != nil {
+		WHERE id = $1`,
+		id, targetCalID, req.Title, req.Description, req.StartAt, req.EndAt, req.AllDay, req.Timezone, visOverride, string(req.Recurrence), member.ID,
+	); err != nil {
 		httpx.WriteError(w, http.StatusInternalServerError, "database error")
 		return
 	}
-	h.populateMemberNames(r.Context(), member, &updated)
-
-	if existing.Visibility != updated.Visibility {
-		h.emitAudit(r.Context(), member, "event.visibility_changed", updated.ID, updated.Title, updated.Visibility, map[string]any{
-			"from": string(existing.Visibility),
-			"to":   string(updated.Visibility),
-		})
-	} else if updated.Visibility != VisibilityPrivate {
-		h.emitAudit(r.Context(), member, "event.updated", updated.ID, updated.Title, updated.Visibility, map[string]any{
-			"visibility": string(updated.Visibility),
-		})
+	updated, ok := h.loadEventByID(w, r, id)
+	if !ok {
+		return
 	}
+	h.populateMemberNames(r.Context(), member, &updated)
 
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"event": updated})
 }
@@ -456,9 +555,6 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if existing.OwnerID != member.ID {
-		h.emitAudit(r.Context(), member, "event.access_denied", existing.ID, existing.Title, existing.Visibility, map[string]any{
-			"operation": "delete",
-		})
 		httpx.WriteError(w, http.StatusForbidden, "only the owner can delete an event")
 		return
 	}
@@ -466,12 +562,6 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 	if _, err := h.pool.Exec(r.Context(), `DELETE FROM events WHERE id = $1`, id); err != nil {
 		httpx.WriteError(w, http.StatusInternalServerError, "database error")
 		return
-	}
-
-	if existing.Visibility != VisibilityPrivate {
-		h.emitAudit(r.Context(), member, "event.deleted", existing.ID, existing.Title, existing.Visibility, map[string]any{
-			"visibility": string(existing.Visibility),
-		})
 	}
 
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"deleted": true})

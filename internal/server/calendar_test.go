@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/garrett-buryska/ollin-calendar/internal/core"
@@ -23,24 +22,9 @@ const (
 	adminID = "33333333-3333-3333-3333-333333333333"
 )
 
-type recordedAudit struct {
-	ActorID       string         `json:"actor_id"`
-	ActorUsername string         `json:"actor_username"`
-	Category      string         `json:"category"`
-	Action        string         `json:"action"`
-	TargetType    string         `json:"target_type"`
-	TargetID      string         `json:"target_id"`
-	TargetLabel   string         `json:"target_label"`
-	Visibility    string         `json:"visibility"`
-	Metadata      map[string]any `json:"metadata"`
-}
-
 type fakeCore struct {
 	server *httptest.Server
 	token  string
-
-	mu     sync.Mutex
-	audits []recordedAudit
 }
 
 func newFakeCore(t *testing.T, token string) *fakeCore {
@@ -61,34 +45,9 @@ func newFakeCore(t *testing.T, token string) *fakeCore {
 			},
 		})
 	})
-	mux.HandleFunc("POST /api/internal/audit", func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer "+fc.token {
-			http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
-			return
-		}
-		var entry recordedAudit
-		if err := json.NewDecoder(r.Body).Decode(&entry); err != nil {
-			http.Error(w, `{"error":"bad json"}`, http.StatusBadRequest)
-			return
-		}
-		fc.mu.Lock()
-		fc.audits = append(fc.audits, entry)
-		fc.mu.Unlock()
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusCreated)
-		_ = json.NewEncoder(w).Encode(map[string]any{"recorded": true})
-	})
 	fc.server = httptest.NewServer(mux)
 	t.Cleanup(fc.server.Close)
 	return fc
-}
-
-func (f *fakeCore) auditList() []recordedAudit {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	out := make([]recordedAudit, len(f.audits))
-	copy(out, f.audits)
-	return out
 }
 
 func openTestDB(t *testing.T) *pgxpool.Pool {
@@ -107,8 +66,8 @@ func openTestDB(t *testing.T) *pgxpool.Pool {
 	if err := db.Migrate(ctx, pool); err != nil {
 		t.Fatalf("migrate test db: %v", err)
 	}
-	if _, err := pool.Exec(ctx, `TRUNCATE TABLE events RESTART IDENTITY CASCADE`); err != nil {
-		t.Fatalf("truncate events: %v", err)
+	if _, err := pool.Exec(ctx, `TRUNCATE TABLE events, calendars RESTART IDENTITY CASCADE`); err != nil {
+		t.Fatalf("truncate tables: %v", err)
 	}
 	return pool
 }
@@ -193,7 +152,7 @@ func TestHealthAuthAndMembers(t *testing.T) {
 	}
 }
 
-func TestEventsCRUDVisibilityAndAudit(t *testing.T) {
+func TestEventsCRUDAndVisibility(t *testing.T) {
 	pool := openTestDB(t)
 	fc := newFakeCore(t, "test-app-token")
 	h := server.New(pool, core.NewClient(fc.server.URL, "test-app-token"))
@@ -230,22 +189,16 @@ func TestEventsCRUDVisibilityAndAudit(t *testing.T) {
 	if created.Event.OwnerID != aliceID || created.Event.OwnerName != "alice" || created.Event.Visibility != "private" || created.Event.Recurrence != "none" {
 		t.Fatalf("unexpected created event: %+v", created.Event)
 	}
-	if len(fc.auditList()) != 0 {
-		t.Fatalf("expected 0 audits for private event creation, got %d", len(fc.auditList()))
-	}
 
 	// Invalid UUID returns 400 rather than 500.
 	if rec := doRequest(t, h, http.MethodGet, "/api/events/not-a-uuid", nil, memberHeaders(bobID, "bob", "member")); rec.Code != http.StatusBadRequest {
 		t.Fatalf("GET /api/events/not-a-uuid status = %d, want 400", rec.Code)
 	}
 
-	// Bob cannot view or list Alice's private event, and the denial is audited.
+	// Bob cannot view or list Alice's private event.
 	bobGet := doRequest(t, h, http.MethodGet, "/api/events/"+created.Event.ID, nil, memberHeaders(bobID, "bob", "member"))
 	if bobGet.Code != http.StatusForbidden {
 		t.Fatalf("Bob GET private event status = %d, want 403", bobGet.Code)
-	}
-	if audits := fc.auditList(); len(audits) != 1 || audits[0].Action != "event.access_denied" {
-		t.Fatalf("expected event.access_denied audit, got %+v", audits)
 	}
 	bobList := doRequest(t, h, http.MethodGet, "/api/events?start=2026-06-01T00:00:00Z&end=2026-06-30T23:59:59Z", nil, memberHeaders(bobID, "bob", "member"))
 	if bobList.Code != http.StatusOK {
@@ -259,7 +212,7 @@ func TestEventsCRUDVisibilityAndAudit(t *testing.T) {
 		t.Fatalf("Bob should see 0 private events, got %d", len(bobEvents.Events))
 	}
 
-	// Alice shares event as household_view -> emits Audit Entry.
+	// Alice shares event as household_view.
 	shareRec := doRequest(t, h, http.MethodPut, "/api/events/"+created.Event.ID, map[string]any{
 		"title":       "Dentist",
 		"description": "Routine cleaning",
@@ -270,10 +223,6 @@ func TestEventsCRUDVisibilityAndAudit(t *testing.T) {
 	}, memberHeaders(aliceID, "alice", "member"))
 	if shareRec.Code != http.StatusOK {
 		t.Fatalf("Alice share event status = %d, want 200: %s", shareRec.Code, shareRec.Body.String())
-	}
-	audits := fc.auditList()
-	if len(audits) != 2 || audits[1].Category != "event" || audits[1].Action != "event.visibility_changed" || audits[1].Visibility != "household_view" {
-		t.Fatalf("unexpected audits after share: %+v", audits)
 	}
 
 	// Bob can now view the event, but cannot edit or delete it.
@@ -329,13 +278,9 @@ func TestEventsCRUDVisibilityAndAudit(t *testing.T) {
 		t.Fatalf("unexpected edited event: %+v", edited.Event)
 	}
 
-	// Alice deletes the shared event -> emits Audit Entry.
+	// Alice deletes the shared event.
 	if rec := doRequest(t, h, http.MethodDelete, "/api/events/"+created.Event.ID, nil, memberHeaders(aliceID, "alice", "member")); rec.Code != http.StatusOK {
 		t.Fatalf("Alice DELETE event status = %d, want 200", rec.Code)
-	}
-	audits = fc.auditList()
-	if audits[len(audits)-1].Action != "event.deleted" {
-		t.Fatalf("expected final audit action event.deleted, got %+v", audits[len(audits)-1])
 	}
 }
 
@@ -416,5 +361,189 @@ func TestManifestAndIcon(t *testing.T) {
 	}
 	if !strings.Contains(rec.Body.String(), "<svg") {
 		t.Fatalf("GET %s body does not contain <svg", manifest.Icon)
+	}
+}
+
+func TestCalendarsCRUDReorderingAndVisibilityInheritance(t *testing.T) {
+	pool := openTestDB(t)
+	fc := newFakeCore(t, "test-app-token")
+	h := server.New(pool, core.NewClient(fc.server.URL, "test-app-token"))
+
+	// Unauthenticated request to /api/calendars fails with 401.
+	if rec := doRequest(t, h, http.MethodGet, "/api/calendars", nil, nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauth GET /api/calendars status = %d, want 401", rec.Code)
+	}
+
+	// First GET /api/calendars auto-creates a default Personal calendar for Alice.
+	listRec := doRequest(t, h, http.MethodGet, "/api/calendars", nil, memberHeaders(aliceID, "alice", "member"))
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/calendars status = %d, want 200: %s", listRec.Code, listRec.Body.String())
+	}
+	var calList struct {
+		Calendars []struct {
+			ID         string `json:"id"`
+			OwnerID    string `json:"owner_id"`
+			Name       string `json:"name"`
+			Color      string `json:"color"`
+			Visibility string `json:"visibility"`
+			SortOrder  int    `json:"sort_order"`
+			IsVisible  bool   `json:"is_visible"`
+		} `json:"calendars"`
+	}
+	if err := json.NewDecoder(listRec.Body).Decode(&calList); err != nil {
+		t.Fatalf("decode /api/calendars: %v", err)
+	}
+	if len(calList.Calendars) != 1 || calList.Calendars[0].Name != "Personal" || calList.Calendars[0].Visibility != "private" || !calList.Calendars[0].IsVisible {
+		t.Fatalf("unexpected default calendars: %+v", calList.Calendars)
+	}
+	personalID := calList.Calendars[0].ID
+
+	// Alice creates a shared "Family" calendar with household_view visibility.
+	createCalRec := doRequest(t, h, http.MethodPost, "/api/calendars", map[string]any{
+		"name":       "Family",
+		"color":      "#0f766e",
+		"visibility": "household_view",
+	}, memberHeaders(aliceID, "alice", "member"))
+	if createCalRec.Code != http.StatusCreated {
+		t.Fatalf("POST /api/calendars status = %d, want 201: %s", createCalRec.Code, createCalRec.Body.String())
+	}
+	var createdCal struct {
+		Calendar struct {
+			ID         string `json:"id"`
+			Name       string `json:"name"`
+			Color      string `json:"color"`
+			Visibility string `json:"visibility"`
+			SortOrder  int    `json:"sort_order"`
+			IsVisible  bool   `json:"is_visible"`
+		} `json:"calendar"`
+	}
+	if err := json.NewDecoder(createCalRec.Body).Decode(&createdCal); err != nil {
+		t.Fatalf("decode created calendar: %v", err)
+	}
+	familyID := createdCal.Calendar.ID
+	if createdCal.Calendar.Name != "Family" || createdCal.Calendar.Color != "#0f766e" || createdCal.Calendar.Visibility != "household_view" {
+		t.Fatalf("unexpected created calendar: %+v", createdCal.Calendar)
+	}
+
+	// Bob sees his own auto-created Personal calendar AND Alice's shared Family calendar (not Alice's private Personal).
+	bobListRec := doRequest(t, h, http.MethodGet, "/api/calendars", nil, memberHeaders(bobID, "bob", "member"))
+	if bobListRec.Code != http.StatusOK {
+		t.Fatalf("Bob GET /api/calendars status = %d, want 200", bobListRec.Code)
+	}
+	var bobCalList struct {
+		Calendars []struct {
+			ID      string `json:"id"`
+			OwnerID string `json:"owner_id"`
+			Name    string `json:"name"`
+		} `json:"calendars"`
+	}
+	_ = json.NewDecoder(bobListRec.Body).Decode(&bobCalList)
+	if len(bobCalList.Calendars) != 2 {
+		t.Fatalf("Bob should see 2 calendars (own Personal + Alice's Family), got %d: %+v", len(bobCalList.Calendars), bobCalList.Calendars)
+	}
+
+	// Bob cannot rename or delete Alice's Family calendar.
+	if rec := doRequest(t, h, http.MethodPut, "/api/calendars/"+familyID, map[string]any{
+		"name": "Bob's Family",
+	}, memberHeaders(bobID, "bob", "member")); rec.Code != http.StatusForbidden {
+		t.Fatalf("Bob PUT Alice's calendar status = %d, want 403", rec.Code)
+	}
+	if rec := doRequest(t, h, http.MethodDelete, "/api/calendars/"+familyID, nil, memberHeaders(bobID, "bob", "member")); rec.Code != http.StatusForbidden {
+		t.Fatalf("Bob DELETE Alice's calendar status = %d, want 403", rec.Code)
+	}
+
+	// Alice renames, recolors, and toggles visibility of her Family calendar.
+	updateCalRec := doRequest(t, h, http.MethodPut, "/api/calendars/"+familyID, map[string]any{
+		"name":       "Household",
+		"color":      "#b45309",
+		"is_visible": false,
+	}, memberHeaders(aliceID, "alice", "member"))
+	if updateCalRec.Code != http.StatusOK {
+		t.Fatalf("Alice PUT calendar status = %d, want 200: %s", updateCalRec.Code, updateCalRec.Body.String())
+	}
+	var updatedCal struct {
+		Calendar struct {
+			Name      string `json:"name"`
+			Color     string `json:"color"`
+			IsVisible bool   `json:"is_visible"`
+		} `json:"calendar"`
+	}
+	_ = json.NewDecoder(updateCalRec.Body).Decode(&updatedCal)
+	if updatedCal.Calendar.Name != "Household" || updatedCal.Calendar.Color != "#b45309" || updatedCal.Calendar.IsVisible {
+		t.Fatalf("unexpected updated calendar: %+v", updatedCal.Calendar)
+	}
+
+	// Alice reorders her calendars (Household before Personal).
+	reorderRec := doRequest(t, h, http.MethodPut, "/api/calendars/reorder", map[string]any{
+		"calendar_ids": []string{familyID, personalID},
+	}, memberHeaders(aliceID, "alice", "member"))
+	if reorderRec.Code != http.StatusOK {
+		t.Fatalf("PUT /api/calendars/reorder status = %d, want 200: %s", reorderRec.Code, reorderRec.Body.String())
+	}
+
+	// Alice creates an Event on Household calendar without specifying visibility -> inherits household_view.
+	inheritedEvRec := doRequest(t, h, http.MethodPost, "/api/events", map[string]any{
+		"calendar_id": familyID,
+		"title":       "Sunday Brunch",
+		"start_at":    "2026-06-14T10:00:00Z",
+		"end_at":      "2026-06-14T11:30:00Z",
+	}, memberHeaders(aliceID, "alice", "member"))
+	if inheritedEvRec.Code != http.StatusCreated {
+		t.Fatalf("POST inherited event status = %d, want 201: %s", inheritedEvRec.Code, inheritedEvRec.Body.String())
+	}
+	var inheritedEv struct {
+		Event struct {
+			ID                 string  `json:"id"`
+			CalendarID         string  `json:"calendar_id"`
+			CalendarName       string  `json:"calendar_name"`
+			CalendarColor      string  `json:"calendar_color"`
+			Visibility         string  `json:"visibility"`
+			VisibilityOverride *string `json:"visibility_override"`
+		} `json:"event"`
+	}
+	_ = json.NewDecoder(inheritedEvRec.Body).Decode(&inheritedEv)
+	if inheritedEv.Event.CalendarID != familyID || inheritedEv.Event.Visibility != "household_view" || inheritedEv.Event.VisibilityOverride != nil {
+		t.Fatalf("expected inherited household_view event, got %+v", inheritedEv.Event)
+	}
+
+	// Bob can see Sunday Brunch because it inherits household_view.
+	if rec := doRequest(t, h, http.MethodGet, "/api/events/"+inheritedEv.Event.ID, nil, memberHeaders(bobID, "bob", "member")); rec.Code != http.StatusOK {
+		t.Fatalf("Bob GET inherited event status = %d, want 200", rec.Code)
+	}
+
+	// Alice creates a second Event on Household calendar with visibility_override = "private".
+	privateEvRec := doRequest(t, h, http.MethodPost, "/api/events", map[string]any{
+		"calendar_id":         familyID,
+		"title":               "Surprise Gift Pickup",
+		"start_at":            "2026-06-15T17:00:00Z",
+		"end_at":              "2026-06-15T18:00:00Z",
+		"visibility_override": "private",
+	}, memberHeaders(aliceID, "alice", "member"))
+	if privateEvRec.Code != http.StatusCreated {
+		t.Fatalf("POST private override event status = %d, want 201: %s", privateEvRec.Code, privateEvRec.Body.String())
+	}
+	var privateEv struct {
+		Event struct {
+			ID                 string  `json:"id"`
+			Visibility         string  `json:"visibility"`
+			VisibilityOverride *string `json:"visibility_override"`
+		} `json:"event"`
+	}
+	_ = json.NewDecoder(privateEvRec.Body).Decode(&privateEv)
+	if privateEv.Event.Visibility != "private" || privateEv.Event.VisibilityOverride == nil || *privateEv.Event.VisibilityOverride != "private" {
+		t.Fatalf("expected private override event, got %+v", privateEv.Event)
+	}
+
+	// Bob cannot see Surprise Gift Pickup even though it's on a shared calendar.
+	if rec := doRequest(t, h, http.MethodGet, "/api/events/"+privateEv.Event.ID, nil, memberHeaders(bobID, "bob", "member")); rec.Code != http.StatusForbidden {
+		t.Fatalf("Bob GET private-override event status = %d, want 403", rec.Code)
+	}
+
+	// Alice deletes her Household calendar -> cascades and deletes its events.
+	if rec := doRequest(t, h, http.MethodDelete, "/api/calendars/"+familyID, nil, memberHeaders(aliceID, "alice", "member")); rec.Code != http.StatusOK {
+		t.Fatalf("Alice DELETE calendar status = %d, want 200", rec.Code)
+	}
+	if rec := doRequest(t, h, http.MethodGet, "/api/events/"+inheritedEv.Event.ID, nil, memberHeaders(aliceID, "alice", "member")); rec.Code != http.StatusNotFound {
+		t.Fatalf("GET event after calendar delete status = %d, want 404", rec.Code)
 	}
 }

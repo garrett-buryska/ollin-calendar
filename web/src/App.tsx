@@ -19,6 +19,7 @@ export function App() {
   const [householdCount, setHouseholdCount] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
   const coreOrigin = typeof window !== "undefined" ? resolveCoreOrigin(window.location) : "";
 
   useEffect(() => {
@@ -88,29 +89,37 @@ export function App() {
   }
 
   return (
-    <div className="min-h-screen bg-stone-50">
-      <header className="bg-white border-b border-stone-200">
-        <div className="max-w-6xl mx-auto px-4 py-3 flex items-center justify-between">
+    <div className="min-h-screen flex flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)]" data-theme="chrono-editorial">
+      <header className="bg-[var(--bg-surface)] border-b border-[var(--border-subtle)]">
+        <div className="px-4 py-3 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <span className="font-semibold text-stone-900 tracking-tight">Ollin Calendar</span>
+            <button
+              type="button"
+              aria-label="Toggle sidebar"
+              onClick={() => setSidebarOpen((open) => !open)}
+              className="px-2 py-1 text-sm border border-[var(--border-subtle)] rounded-md hover:bg-[var(--bg-elevated)]"
+            >
+              ☰
+            </button>
+            <span className="font-editorial text-lg font-semibold text-[var(--text-primary)] tracking-tight">
+              Ollin Calendar
+            </span>
             {householdCount !== null && (
-              <span className="text-xs px-2 py-0.5 rounded-full bg-stone-100 text-stone-600">
+              <span className="text-xs px-2 py-0.5 rounded-full bg-[var(--bg-elevated)] text-[var(--text-secondary)]">
                 {householdCount} Household {householdCount === 1 ? "Member" : "Members"}
               </span>
             )}
           </div>
-          <div className="flex items-center gap-2 text-sm text-stone-600">
-            <span className="font-medium text-stone-800">{me.username}</span>
-            <span className="text-xs px-2 py-0.5 rounded bg-stone-100 text-stone-600 capitalize">
+          <div className="flex items-center gap-2 text-sm text-[var(--text-secondary)]">
+            <span className="font-medium text-[var(--text-primary)]">{me.username}</span>
+            <span className="text-xs px-2 py-0.5 rounded bg-[var(--bg-elevated)] text-[var(--text-secondary)] capitalize">
               {me.role}
             </span>
             <ollin-app-launcher theme="light" core-url={coreOrigin || undefined} />
           </div>
         </div>
       </header>
-      <main className="max-w-6xl mx-auto px-4 py-6">
-        <CalendarView currentMember={me} />
-      </main>
+      <CalendarView currentMember={me} sidebarOpen={sidebarOpen} />
     </div>
   );
 }

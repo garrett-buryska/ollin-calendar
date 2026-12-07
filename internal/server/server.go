@@ -54,6 +54,13 @@ func New(pool *pgxpool.Pool, coreClient *core.Client) http.Handler {
 		httpx.WriteJSON(w, http.StatusOK, map[string]any{"members": members})
 	})
 
+	// Calendars API
+	mux.HandleFunc("GET /api/calendars", calendarHandler.ListCalendars)
+	mux.HandleFunc("POST /api/calendars", calendarHandler.CreateCalendar)
+	mux.HandleFunc("PUT /api/calendars/reorder", calendarHandler.ReorderCalendars)
+	mux.HandleFunc("PUT /api/calendars/{id}", calendarHandler.UpdateCalendar)
+	mux.HandleFunc("DELETE /api/calendars/{id}", calendarHandler.DeleteCalendar)
+
 	// Calendar Events API
 	mux.HandleFunc("GET /api/events", calendarHandler.List)
 	mux.HandleFunc("POST /api/events", calendarHandler.Create)
