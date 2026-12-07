@@ -207,7 +207,13 @@ export function App() {
           </div>
         </div>
       </header>
-      <CalendarView currentMember={me} members={members} sidebarOpen={sidebarOpen} appearance={appearance} />
+      <CalendarView
+        currentMember={me}
+        members={members}
+        sidebarOpen={sidebarOpen}
+        appearance={appearance}
+        onChangeAppearance={handleAppearanceChange}
+      />
       <AppearanceStudio
         open={studioOpen}
         onClose={() => setStudioOpen(false)}

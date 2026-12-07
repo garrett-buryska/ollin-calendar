@@ -13,21 +13,25 @@ interface CommandPaletteProps {
   open: boolean;
   onClose: () => void;
   items: CommandPaletteItem[];
+  getDynamicItems?: (query: string) => CommandPaletteItem[];
 }
 
-export function CommandPalette({ open, onClose, items }: CommandPaletteProps) {
+export function CommandPalette({ open, onClose, items, getDynamicItems }: CommandPaletteProps) {
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return items;
-    return items.filter((item) => {
-      const haystack = `${item.label} ${item.section} ${item.keywords ?? ""}`.toLowerCase();
-      return haystack.includes(q);
-    });
-  }, [items, query]);
+    const dynamic = q && getDynamicItems ? getDynamicItems(query) : [];
+    const matchedStatic = !q
+      ? items
+      : items.filter((item) => {
+          const haystack = `${item.label} ${item.section} ${item.keywords ?? ""}`.toLowerCase();
+          return haystack.includes(q);
+        });
+    return [...dynamic, ...matchedStatic];
+  }, [items, query, getDynamicItems]);
 
   useEffect(() => {
     if (open) {
