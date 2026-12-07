@@ -197,7 +197,7 @@ func TestHouseholdFreeBusyAvailabilityAnonymized(t *testing.T) {
 		"start_at":    "2026-06-09T10:00:00Z",
 		"end_at":      "2026-06-09T11:00:00Z",
 		"timezone":    "UTC",
-		"recurrence":  "weekly",
+		"rrule":       "FREQ=WEEKLY",
 	}, bobHdrs); rec.Code != http.StatusCreated {
 		t.Fatalf("create bob recurring private event status = %d, want 201", rec.Code)
 	}

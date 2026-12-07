@@ -16,7 +16,7 @@ import {
   EventRSVP,
   EventVisibility,
   RSVPStatus,
-  RecurrenceRule,
+  RecurrenceScope,
   VISIBILITY_BADGES,
   fetchJSON,
 } from "../types/calendar";
@@ -27,7 +27,7 @@ import { EventInspector } from "./EventInspector";
 import { TimeGridView } from "./TimeGridView";
 import { YearView } from "./YearView";
 
-export type { Calendar, CalendarEvent, CalendarMember, CalendarMode, EventVisibility, RecurrenceRule };
+export type { Calendar, CalendarEvent, CalendarMember, CalendarMode, EventVisibility, RecurrenceScope };
 
 interface CalendarViewProps {
   currentMember: CalendarMember;
@@ -309,6 +309,7 @@ export function CalendarView({
   }
 
   async function handleUpdateEventTime(ev: CalendarEvent, start: Date, end: Date) {
+    const isRecurring = Boolean(ev.rrule);
     await fetchJSON(
       `/api/events/${ev.id}`,
       {
@@ -327,7 +328,8 @@ export function CalendarView({
           timezone: ev.timezone || "UTC",
           visibility: ev.visibility,
           visibility_override: ev.visibility_override ?? null,
-          recurrence: ev.recurrence ?? "none",
+          rrule: ev.rrule ?? "",
+          ...(isRecurring ? { scope: "this_event", occurrence_at: ev.occurrence_at ?? ev.start_at } : {}),
         }),
       },
       "Failed to update event time",
@@ -350,8 +352,13 @@ export function CalendarView({
     await loadEvents();
   }
 
-  async function handleDeleteEvent(id: string) {
-    await fetchJSON(`/api/events/${id}`, { method: "DELETE" }, "Failed to delete event");
+  async function handleDeleteEvent(id: string, scope?: RecurrenceScope, occurrenceAt?: string) {
+    const params = new URLSearchParams();
+    if (scope) params.set("scope", scope);
+    if (occurrenceAt) params.set("occurrence_at", occurrenceAt);
+    const qs = params.toString();
+    const url = qs ? `/api/events/${id}?${qs}` : `/api/events/${id}`;
+    await fetchJSON(url, { method: "DELETE" }, "Failed to delete event");
     await loadEvents();
   }
 

@@ -69,7 +69,7 @@ func (h *Handler) Availability(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rows, err := h.pool.Query(r.Context(), `
-		SELECT DISTINCT m.member_id::text, e.start_at, e.end_at, e.all_day, e.timezone, e.recurrence
+		SELECT DISTINCT m.member_id::text, e.start_at, e.end_at, e.all_day, e.timezone, e.rrule
 		FROM events e
 		CROSS JOIN LATERAL (
 			SELECT e.owner_id AS member_id
@@ -81,7 +81,7 @@ func (h *Handler) Availability(w http.ResponseWriter, r *http.Request) {
 			  AND r.member_id = ANY($1::uuid[])
 			  AND r.status IN ('going', 'maybe')
 		) m
-		WHERE (e.end_at >= $2 OR e.recurrence <> 'none')
+		WHERE (e.end_at >= $2 OR e.rrule <> '')
 		  AND e.start_at <= $3`,
 		memberIDs, rangeStart, rangeEnd,
 	)
@@ -93,22 +93,22 @@ func (h *Handler) Availability(w http.ResponseWriter, r *http.Request) {
 
 	busy := make([]BusyBlock, 0)
 	for rows.Next() {
-		var memberID, tz, rec string
+		var memberID, tz, rrule string
 		var startAt, endAt time.Time
 		var allDay bool
-		if err := rows.Scan(&memberID, &startAt, &endAt, &allDay, &tz, &rec); err != nil {
+		if err := rows.Scan(&memberID, &startAt, &endAt, &allDay, &tz, &rrule); err != nil {
 			httpx.WriteError(w, http.StatusInternalServerError, "database error")
 			return
 		}
 		ev := Event{
-			StartAt:    startAt.UTC(),
-			EndAt:      endAt.UTC(),
-			AllDay:     allDay,
-			Timezone:   tz,
-			Recurrence: RecurrenceRule(rec),
+			StartAt:  startAt.UTC(),
+			EndAt:    endAt.UTC(),
+			AllDay:   allDay,
+			Timezone: tz,
+			RRule:    rrule,
 		}
-		if ev.Recurrence != RecurrenceNone {
-			for _, occ := range expandRecurringEvent(ev, rangeStart, rangeEnd) {
+		if ev.RRule != "" {
+			for _, occ := range expandRecurringEventWithExceptions(ev, nil, rangeStart, rangeEnd) {
 				busy = append(busy, BusyBlock{
 					MemberID:   memberID,
 					MemberName: names[memberID],
