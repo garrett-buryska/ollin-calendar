@@ -452,12 +452,7 @@ func monthCandidatesForYearMonth(base time.Time, targetYear int, targetMonth tim
 				}
 			}
 		}
-		sort.Ints(days)
-		out := make([]time.Time, len(days))
-		for i, d := range days {
-			out[i] = time.Date(targetYear, targetMonth, d, base.Hour(), base.Minute(), base.Second(), base.Nanosecond(), loc)
-		}
-		return out
+		return materializeMonthDays(targetYear, targetMonth, days, base)
 	}
 
 	if len(byMonthDay) > 0 {
@@ -473,12 +468,7 @@ func monthCandidatesForYearMonth(base time.Time, targetYear int, targetMonth tim
 				days = append(days, d)
 			}
 		}
-		sort.Ints(days)
-		out := make([]time.Time, len(days))
-		for i, d := range days {
-			out[i] = time.Date(targetYear, targetMonth, d, base.Hour(), base.Minute(), base.Second(), base.Nanosecond(), loc)
-		}
-		return out
+		return materializeMonthDays(targetYear, targetMonth, days, base)
 	}
 
 	d := defaultDay
@@ -486,6 +476,15 @@ func monthCandidatesForYearMonth(base time.Time, targetYear int, targetMonth tim
 		d = lastDay
 	}
 	return []time.Time{time.Date(targetYear, targetMonth, d, base.Hour(), base.Minute(), base.Second(), base.Nanosecond(), loc)}
+}
+
+func materializeMonthDays(year int, month time.Month, days []int, base time.Time) []time.Time {
+	sort.Ints(days)
+	out := make([]time.Time, len(days))
+	for i, d := range days {
+		out[i] = time.Date(year, month, d, base.Hour(), base.Minute(), base.Second(), base.Nanosecond(), base.Location())
+	}
+	return out
 }
 
 func weekdaysInMonth(year int, month time.Month, wd time.Weekday, loc *time.Location) []int {

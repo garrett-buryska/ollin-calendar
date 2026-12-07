@@ -165,12 +165,24 @@ export function EventInspector({
   }
 
   function buildSavePayload(scope?: RecurrenceScope): Record<string, unknown> {
-    const startISO = allDay
+    let startISO = allDay
       ? new Date(`${startValue.slice(0, 10)}T00:00:00Z`).toISOString()
       : new Date(startValue).toISOString();
-    const endISO = allDay
+    let endISO = allDay
       ? new Date(`${endValue.slice(0, 10)}T23:59:59Z`).toISOString()
       : new Date(endValue).toISOString();
+
+    if (scope === "all_events" && editingEvent?.series_start_at && editingEvent?.series_end_at) {
+      const origStart = new Date(editingEvent.start_at);
+      const origEnd = new Date(editingEvent.end_at);
+      const origStartVal = editingEvent.all_day ? toUTCDateInput(origStart) : toLocalDateTimeInput(origStart);
+      const origEndVal = editingEvent.all_day ? toUTCDateInput(origEnd) : toLocalDateTimeInput(origEnd);
+      if (startValue === origStartVal && endValue === origEndVal) {
+        startISO = editingEvent.series_start_at;
+        endISO = editingEvent.series_end_at;
+      }
+    }
+
     const refDate = new Date(startISO);
     const rruleStr = buildRRuleFromConfig(rruleConfig, refDate);
 

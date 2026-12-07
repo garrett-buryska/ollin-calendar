@@ -539,7 +539,14 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if scope == ScopeThisEvent && existing.RRule != "" {
-		if err := upsertOccurrenceOverride(r.Context(), h.pool, id, targetCalID, req, visOverride, *occAt, member.ID); err != nil {
+		params := occurrenceEditParams{
+			TargetCalID: targetCalID,
+			Req:         req,
+			VisOverride: visOverride,
+			OccAt:       *occAt,
+			EditorID:    member.ID,
+		}
+		if err := upsertOccurrenceOverride(r.Context(), h.pool, id, params); err != nil {
 			httpx.WriteError(w, http.StatusInternalServerError, "database error")
 			return
 		}
@@ -549,6 +556,7 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		}
 		updated.OccurrenceAt = occAt
 		updated.IsException = true
+		updated.CalendarID = targetCalID
 		updated.Title = req.Title
 		updated.Description = req.Description
 		updated.Location = req.Location
@@ -558,13 +566,25 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		updated.EndAt = req.EndAt.UTC()
 		updated.AllDay = req.AllDay
 		updated.Timezone = req.Timezone
+		if visOverride != nil {
+			v := Visibility(*visOverride)
+			updated.VisibilityOverride = &v
+			updated.Visibility = v
+		}
 		h.populateMemberNames(r.Context(), member, &updated)
 		httpx.WriteJSON(w, http.StatusOK, map[string]any{"event": updated})
 		return
 	}
 
 	if scope == ScopeThisAndFollowing && existing.RRule != "" && occAt.After(existing.StartAt) {
-		newID, err := splitSeriesUpdate(r.Context(), h.pool, existing, targetCalID, req, visOverride, *occAt, member.ID)
+		params := occurrenceEditParams{
+			TargetCalID: targetCalID,
+			Req:         req,
+			VisOverride: visOverride,
+			OccAt:       *occAt,
+			EditorID:    member.ID,
+		}
+		newID, err := splitSeriesUpdate(r.Context(), h.pool, existing, params)
 		if err != nil {
 			httpx.WriteError(w, http.StatusInternalServerError, "database error")
 			return
@@ -657,36 +677,4 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 	}
 
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"deleted": true})
-}
-
-func expandRecurringEvent(ev Event, rangeStart, rangeEnd time.Time) []Event {
-	parsed, err := ParseRRule(ev.RRule)
-	if err != nil || parsed.Freq == "" {
-		return []Event{ev}
-	}
-
-	loc := time.UTC
-	if !ev.AllDay {
-		if loaded, err := time.LoadLocation(ev.Timezone); err == nil {
-			loc = loaded
-		}
-	}
-
-	duration := ev.EndAt.Sub(ev.StartAt)
-	seriesStart := ev.StartAt.UTC()
-	seriesEnd := ev.EndAt.UTC()
-
-	occStarts := parsed.ExpandOccurrences(ev.StartAt, duration, loc, rangeStart, rangeEnd)
-	out := make([]Event, 0, len(occStarts))
-	for _, occStart := range occStarts {
-		occ := ev
-		occ.StartAt = occStart
-		occ.EndAt = occStart.Add(duration)
-		occAt := occStart
-		occ.OccurrenceAt = &occAt
-		occ.SeriesStartAt = &seriesStart
-		occ.SeriesEndAt = &seriesEnd
-		out = append(out, occ)
-	}
-	return out
 }

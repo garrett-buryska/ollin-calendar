@@ -7,14 +7,26 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+// RecurrenceScope controls how edits or deletes apply to a recurring Event.
+type RecurrenceScope string
+
 const (
-	ScopeThisEvent         = "this_event"
-	ScopeThisAndFollowing  = "this_and_following"
-	ScopeAllEvents         = "all_events"
+	ScopeThisEvent        RecurrenceScope = "this_event"
+	ScopeThisAndFollowing RecurrenceScope = "this_and_following"
+	ScopeAllEvents        RecurrenceScope = "all_events"
 )
+
+type occurrenceEditParams struct {
+	TargetCalID string
+	Req         eventInput
+	VisOverride *string
+	OccAt       time.Time
+	EditorID    string
+}
 
 type eventException struct {
 	ID           string
@@ -35,14 +47,15 @@ type eventException struct {
 	LastEditedBy *string
 }
 
-func normalizeScopeAndOccurrence(r *http.Request, bodyScope string, bodyOcc *time.Time) (string, *time.Time, error) {
-	scope := strings.TrimSpace(bodyScope)
-	if scope == "" {
-		scope = strings.TrimSpace(r.URL.Query().Get("scope"))
+func normalizeScopeAndOccurrence(r *http.Request, bodyScope string, bodyOcc *time.Time) (RecurrenceScope, *time.Time, error) {
+	scopeStr := strings.TrimSpace(bodyScope)
+	if scopeStr == "" {
+		scopeStr = strings.TrimSpace(r.URL.Query().Get("scope"))
 	}
-	if scope == "" {
-		scope = ScopeAllEvents
+	if scopeStr == "" {
+		scopeStr = string(ScopeAllEvents)
 	}
+	scope := RecurrenceScope(scopeStr)
 	switch scope {
 	case ScopeThisEvent, ScopeThisAndFollowing, ScopeAllEvents:
 	default:
@@ -228,7 +241,7 @@ func expandRecurringEventWithExceptions(ev Event, exs []eventException, rangeSta
 	return out
 }
 
-func upsertOccurrenceOverride(ctx context.Context, pool *pgxpool.Pool, eventID string, targetCalID string, req eventInput, visOverride *string, occAt time.Time, editorID string) error {
+func upsertOccurrenceOverride(ctx context.Context, pool *pgxpool.Pool, eventID string, params occurrenceEditParams) error {
 	_, err := pool.Exec(ctx, `
 		INSERT INTO event_exceptions (
 			event_id, occurrence_at, cancelled, calendar_id, title, description,
@@ -251,9 +264,9 @@ func upsertOccurrenceOverride(ctx context.Context, pool *pgxpool.Pool, eventID s
 			visibility = EXCLUDED.visibility,
 			last_edited_by = EXCLUDED.last_edited_by,
 			updated_at = now()`,
-		eventID, occAt.UTC(), targetCalID, req.Title, req.Description,
-		req.Location, req.MeetingURL, req.Color, req.StartAt.UTC(), req.EndAt.UTC(),
-		req.AllDay, req.Timezone, visOverride, editorID,
+		eventID, params.OccAt.UTC(), params.TargetCalID, params.Req.Title, params.Req.Description,
+		params.Req.Location, params.Req.MeetingURL, params.Req.Color, params.Req.StartAt.UTC(), params.Req.EndAt.UTC(),
+		params.Req.AllDay, params.Req.Timezone, params.VisOverride, params.EditorID,
 	)
 	return err
 }
@@ -271,56 +284,7 @@ func upsertOccurrenceCancellation(ctx context.Context, pool *pgxpool.Pool, event
 	return err
 }
 
-func splitSeriesUpdate(ctx context.Context, pool *pgxpool.Pool, existing Event, targetCalID string, req eventInput, visOverride *string, occAt time.Time, editorID string) (string, error) {
-	parsedExisting, err := ParseRRule(existing.RRule)
-	if err != nil {
-		return "", err
-	}
-	truncatedRRule := parsedExisting.TruncateBefore(occAt)
-
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	if _, err := tx.Exec(ctx, `
-		UPDATE events
-		SET rrule = $2,
-		    last_edited_by = $3,
-		    updated_at = now()
-		WHERE id = $1`,
-		existing.ID, truncatedRRule, editorID,
-	); err != nil {
-		return "", err
-	}
-
-	if _, err := tx.Exec(ctx, `
-		DELETE FROM event_exceptions
-		WHERE event_id = $1 AND occurrence_at >= $2`,
-		existing.ID, occAt.UTC(),
-	); err != nil {
-		return "", err
-	}
-
-	var newID string
-	if err := tx.QueryRow(ctx, `
-		INSERT INTO events (calendar_id, owner_id, last_edited_by, title, description, location, meeting_url, color, start_at, end_at, all_day, timezone, visibility, rrule)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
-		RETURNING id::text`,
-		targetCalID, existing.OwnerID, editorID, req.Title, req.Description, req.Location, req.MeetingURL, req.Color,
-		req.StartAt.UTC(), req.EndAt.UTC(), req.AllDay, req.Timezone, visOverride, *req.RRule,
-	).Scan(&newID); err != nil {
-		return "", err
-	}
-
-	if err := tx.Commit(ctx); err != nil {
-		return "", err
-	}
-	return newID, nil
-}
-
-func truncateSeriesDelete(ctx context.Context, pool *pgxpool.Pool, existing Event, occAt time.Time, editorID string) error {
+func truncateSeriesInTx(ctx context.Context, pool *pgxpool.Pool, existing Event, occAt time.Time, editorID string, afterTruncate func(tx pgx.Tx) error) error {
 	parsedExisting, err := ParseRRule(existing.RRule)
 	if err != nil {
 		return err
@@ -350,7 +314,56 @@ func truncateSeriesDelete(ctx context.Context, pool *pgxpool.Pool, existing Even
 		existing.ID, occAt.UTC(),
 	); err != nil {
 		return err
+	}
+
+	if afterTruncate != nil {
+		if err := afterTruncate(tx); err != nil {
+			return err
+		}
 	}
 
 	return tx.Commit(ctx)
+}
+
+func adjustSplitCount(existing Event, newRRule string, occAt time.Time) string {
+	if newRRule != existing.RRule {
+		return newRRule
+	}
+	parsed, err := ParseRRule(existing.RRule)
+	if err != nil || parsed.Count <= 0 {
+		return newRRule
+	}
+	loc := time.UTC
+	if !existing.AllDay {
+		if loaded, err := time.LoadLocation(existing.Timezone); err == nil {
+			loc = loaded
+		}
+	}
+	beforeOccs := parsed.ExpandOccurrences(existing.StartAt, existing.EndAt.Sub(existing.StartAt), loc, existing.StartAt.Add(-time.Second), occAt.Add(-time.Second))
+	remaining := parsed.Count - len(beforeOccs)
+	if remaining < 1 {
+		remaining = 1
+	}
+	parsed.Count = remaining
+	return parsed.String()
+}
+
+func splitSeriesUpdate(ctx context.Context, pool *pgxpool.Pool, existing Event, params occurrenceEditParams) (string, error) {
+	newRRule := adjustSplitCount(existing, *params.Req.RRule, params.OccAt)
+	var newID string
+	err := truncateSeriesInTx(ctx, pool, existing, params.OccAt, params.EditorID, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `
+			INSERT INTO events (calendar_id, owner_id, last_edited_by, title, description, location, meeting_url, color, start_at, end_at, all_day, timezone, visibility, rrule)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+			RETURNING id::text`,
+			params.TargetCalID, existing.OwnerID, params.EditorID, params.Req.Title, params.Req.Description,
+			params.Req.Location, params.Req.MeetingURL, params.Req.Color,
+			params.Req.StartAt.UTC(), params.Req.EndAt.UTC(), params.Req.AllDay, params.Req.Timezone, params.VisOverride, newRRule,
+		).Scan(&newID)
+	})
+	return newID, err
+}
+
+func truncateSeriesDelete(ctx context.Context, pool *pgxpool.Pool, existing Event, occAt time.Time, editorID string) error {
+	return truncateSeriesInTx(ctx, pool, existing, occAt, editorID, nil)
 }

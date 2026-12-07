@@ -687,7 +687,33 @@ func TestRRULEExpansion(t *testing.T) {
 		t.Fatalf("create daily rrule status = %d, want 201: %s", dailyRec.Code, dailyRec.Body.String())
 	}
 
-	listRec := doRequest(t, h, http.MethodGet, "/api/events?start=2026-03-01T00:00:00Z&end=2026-06-01T00:00:00Z", nil, memberHeaders(aliceID, "alice", "member"))
+	// 4. MONTHLY with BYMONTHDAY=15,-1 and COUNT=4 starting 2026-03-15.
+	// Expected: Mar 15, Mar 31, Apr 15, Apr 30.
+	monthDayRec := doRequest(t, h, http.MethodPost, "/api/events", map[string]any{
+		"title":    "Mid & End Month",
+		"start_at": "2026-03-15T12:00:00Z",
+		"end_at":   "2026-03-15T13:00:00Z",
+		"timezone": "UTC",
+		"rrule":    "FREQ=MONTHLY;BYMONTHDAY=15,-1;COUNT=4",
+	}, memberHeaders(aliceID, "alice", "member"))
+	if monthDayRec.Code != http.StatusCreated {
+		t.Fatalf("create bymonthday rrule status = %d, want 201: %s", monthDayRec.Code, monthDayRec.Body.String())
+	}
+
+	// 5. YEARLY with COUNT=2 starting 2026-03-20.
+	// Expected: 2026-03-20, 2027-03-20.
+	yearlyRec := doRequest(t, h, http.MethodPost, "/api/events", map[string]any{
+		"title":    "Annual Review",
+		"start_at": "2026-03-20T16:00:00Z",
+		"end_at":   "2026-03-20T17:00:00Z",
+		"timezone": "UTC",
+		"rrule":    "FREQ=YEARLY;COUNT=2",
+	}, memberHeaders(aliceID, "alice", "member"))
+	if yearlyRec.Code != http.StatusCreated {
+		t.Fatalf("create yearly rrule status = %d, want 201: %s", yearlyRec.Code, yearlyRec.Body.String())
+	}
+
+	listRec := doRequest(t, h, http.MethodGet, "/api/events?start=2026-03-01T00:00:00Z&end=2027-06-01T00:00:00Z", nil, memberHeaders(aliceID, "alice", "member"))
 	if listRec.Code != http.StatusOK {
 		t.Fatalf("list events status = %d, want 200: %s", listRec.Code, listRec.Body.String())
 	}
@@ -751,6 +777,36 @@ func TestRRULEExpansion(t *testing.T) {
 		for i := range wantDaily {
 			if got[i] != wantDaily[i] {
 				t.Fatalf("Every Other Day[%d] = %s, want %s", i, got[i], wantDaily[i])
+			}
+		}
+	}
+
+	wantMonthDay := []string{
+		"2026-03-15T12:00:00Z",
+		"2026-03-31T12:00:00Z",
+		"2026-04-15T12:00:00Z",
+		"2026-04-30T12:00:00Z",
+	}
+	if got := byTitle["Mid & End Month"]; len(got) != len(wantMonthDay) {
+		t.Fatalf("Mid & End Month occurrences = %v, want %v", got, wantMonthDay)
+	} else {
+		for i := range wantMonthDay {
+			if got[i] != wantMonthDay[i] {
+				t.Fatalf("Mid & End Month[%d] = %s, want %s", i, got[i], wantMonthDay[i])
+			}
+		}
+	}
+
+	wantYearly := []string{
+		"2026-03-20T16:00:00Z",
+		"2027-03-20T16:00:00Z",
+	}
+	if got := byTitle["Annual Review"]; len(got) != len(wantYearly) {
+		t.Fatalf("Annual Review occurrences = %v, want %v", got, wantYearly)
+	} else {
+		for i := range wantYearly {
+			if got[i] != wantYearly[i] {
+				t.Fatalf("Annual Review[%d] = %s, want %s", i, got[i], wantYearly[i])
 			}
 		}
 	}

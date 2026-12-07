@@ -6,6 +6,7 @@ export interface RRuleConfig {
   freq: RRuleFreq;
   interval: number;
   byDay: string[]; // e.g. ["MO", "WE"] or ["2TU"]
+  byMonthDay: number[];
   monthlyMode: MonthlyMode;
   endType: RRuleEndType;
   count: number;
@@ -18,13 +19,16 @@ export function getWeekdayCode(date: Date): string {
   return WEEKDAY_CODES[date.getDay()] ?? "MO";
 }
 
+function getNthWeekdayOfMonth(date: Date): number {
+  return Math.floor((date.getDate() - 1) / 7) + 1;
+}
+
 export function getOrdinalWeekdaySpec(date: Date): string {
-  const nth = Math.floor((date.getDate() - 1) / 7) + 1;
-  return `${nth}${getWeekdayCode(date)}`;
+  return `${getNthWeekdayOfMonth(date)}${getWeekdayCode(date)}`;
 }
 
 export function formatOrdinalWeekdayLabel(date: Date): string {
-  const nth = Math.floor((date.getDate() - 1) / 7) + 1;
+  const nth = getNthWeekdayOfMonth(date);
   const ordinals = ["1st", "2nd", "3rd", "4th", "5th"];
   const dayName = date.toLocaleDateString(undefined, { weekday: "long" });
   return `${ordinals[nth - 1] ?? `${nth}th`} ${dayName}`;
@@ -35,6 +39,7 @@ export function parseRRuleToConfig(raw: string | undefined, referenceDate: Date)
     freq: "",
     interval: 1,
     byDay: [],
+    byMonthDay: [],
     monthlyMode: "monthday",
     endType: "never",
     count: 5,
@@ -58,6 +63,12 @@ export function parseRRuleToConfig(raw: string | undefined, referenceDate: Date)
       if (base.byDay.some((d) => /^-?\d+[A-Z]{2}$/.test(d))) {
         base.monthlyMode = "weekday";
       }
+    } else if (key === "BYMONTHDAY") {
+      base.byMonthDay = val
+        .split(",")
+        .map((s) => parseInt(s.trim(), 10))
+        .filter((n) => !Number.isNaN(n) && n !== 0);
+      base.monthlyMode = "monthday";
     } else if (key === "COUNT") {
       const n = parseInt(val, 10);
       if (n >= 1) {
@@ -87,8 +98,12 @@ export function buildRRuleFromConfig(cfg: RRuleConfig, referenceDate: Date): str
       parts.push(`BYDAY=${ordered.join(",")}`);
     }
   }
-  if (cfg.freq === "MONTHLY" && cfg.monthlyMode === "weekday") {
-    parts.push(`BYDAY=${getOrdinalWeekdaySpec(referenceDate)}`);
+  if (cfg.freq === "MONTHLY") {
+    if (cfg.monthlyMode === "weekday") {
+      parts.push(`BYDAY=${getOrdinalWeekdaySpec(referenceDate)}`);
+    } else if (cfg.byMonthDay.length > 0) {
+      parts.push(`BYMONTHDAY=${cfg.byMonthDay.join(",")}`);
+    }
   }
   if (cfg.endType === "count" && cfg.count >= 1) {
     parts.push(`COUNT=${Math.floor(cfg.count)}`);
