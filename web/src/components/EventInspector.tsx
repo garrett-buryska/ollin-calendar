@@ -6,6 +6,8 @@ import {
   CalendarMember,
   EventVisibility,
   RRULE_FREQ_LABELS,
+  RSVPStatus,
+  RSVP_LABELS,
   RecurrenceScope,
   VISIBILITY_LABELS,
 } from "../types/calendar";
@@ -25,6 +27,7 @@ interface EventInspectorProps {
   open: boolean;
   onClose: () => void;
   currentMember: CalendarMember;
+  members?: CalendarMember[];
   calendars: Calendar[];
   editingEvent: CalendarEvent | null;
   initialDate: Date;
@@ -32,6 +35,9 @@ interface EventInspectorProps {
   initialEnd?: Date | null;
   onSave: (payload: Record<string, unknown>, editingId: string | null) => Promise<void>;
   onDelete: (id: string, scope?: RecurrenceScope, occurrenceAt?: string) => Promise<void>;
+  onInviteMember?: (eventId: string, memberId: string) => Promise<void>;
+  onUninviteMember?: (eventId: string, memberId: string) => Promise<void>;
+  onUpdateRSVP?: (eventId: string, status: RSVPStatus) => Promise<void>;
 }
 
 const COMMON_TIMEZONES = [
@@ -67,6 +73,7 @@ export function EventInspector({
   open,
   onClose,
   currentMember,
+  members = [],
   calendars,
   editingEvent,
   initialDate,
@@ -74,6 +81,9 @@ export function EventInspector({
   initialEnd,
   onSave,
   onDelete,
+  onInviteMember,
+  onUninviteMember,
+  onUpdateRSVP,
 }: EventInspectorProps) {
   const writableCalendars = useMemo(
     () => calendars.filter((c) => c.owner_id === currentMember.id || c.visibility === "household_edit"),
@@ -655,6 +665,96 @@ export function EventInspector({
             placeholder="Optional notes"
           />
         </div>
+
+        {editingEvent && editingEvent.rsvp_status && onUpdateRSVP && (
+          <div className="space-y-2 border-t border-[var(--border-subtle)] pt-3">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-medium text-[var(--text-secondary)]">Your RSVP</span>
+              <span className="text-xs font-medium px-2 py-0.5 rounded bg-[var(--bg-elevated)] text-[var(--text-primary)]">
+                {RSVP_LABELS[editingEvent.rsvp_status]}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              {(["pending", "going", "maybe", "declined"] as const).map((status) => {
+                const active = editingEvent.rsvp_status === status;
+                return (
+                  <button
+                    key={status}
+                    type="button"
+                    disabled={saving}
+                    onClick={async () => {
+                      setFormError(null);
+                      try {
+                        await onUpdateRSVP(editingEvent.id, status);
+                      } catch (err) {
+                        setFormError(err instanceof Error ? err.message : "Failed to update RSVP");
+                      }
+                    }}
+                    className={`flex-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-colors ${
+                      active
+                        ? "bg-[var(--accent)] text-white border-[var(--accent)]"
+                        : "bg-[var(--bg-canvas)] text-[var(--text-primary)] border-[var(--border-subtle)] hover:bg-[var(--bg-elevated)]"
+                    }`}
+                  >
+                    {RSVP_LABELS[status]}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {editingEvent && members.some((m) => m.id !== editingEvent.owner_id) && (
+          <div className="space-y-2 border-t border-[var(--border-subtle)] pt-3">
+            <span className="block text-xs font-medium text-[var(--text-secondary)]">
+              Household Invites & RSVPs
+            </span>
+            <div className="space-y-1.5">
+              {members
+                .filter((m) => m.id !== editingEvent.owner_id)
+                .map((m) => {
+                  const existing = editingEvent.rsvps?.find((r) => r.member_id === m.id);
+                  const isInvited = Boolean(existing);
+                  if (!canEditSelected && !isInvited) return null;
+                  return (
+                    <div key={m.id} className="flex items-center justify-between gap-2 text-xs">
+                      {canEditSelected && onInviteMember && onUninviteMember ? (
+                        <label className="flex items-center gap-2 cursor-pointer text-[var(--text-primary)]">
+                          <input
+                            type="checkbox"
+                            aria-label={`Invite ${m.username}`}
+                            checked={isInvited}
+                            disabled={saving}
+                            onChange={async () => {
+                              setFormError(null);
+                              try {
+                                if (isInvited) {
+                                  await onUninviteMember(editingEvent.id, m.id);
+                                } else {
+                                  await onInviteMember(editingEvent.id, m.id);
+                                }
+                              } catch (err) {
+                                setFormError(err instanceof Error ? err.message : "Failed to update invite");
+                              }
+                            }}
+                            className="rounded border-stone-300"
+                          />
+                          <span>{m.username}</span>
+                        </label>
+                      ) : (
+                        <span className="text-[var(--text-primary)]">{m.username}</span>
+                      )}
+                      {existing && (
+                        <span className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] text-[var(--text-secondary)]">
+                          {RSVP_LABELS[existing.status]}
+                        </span>
+                      )}
+                    </div>
+                  );
+                })}
+            </div>
+          </div>
+        )}
 
         {pendingScopeAction && (
           <div

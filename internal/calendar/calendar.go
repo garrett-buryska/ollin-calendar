@@ -66,6 +66,8 @@ type Event struct {
 	Visibility         Visibility  `json:"visibility"`
 	VisibilityOverride *Visibility `json:"visibility_override"`
 	RRule              string      `json:"rrule"`
+	RSVPStatus         RSVPStatus  `json:"rsvp_status,omitempty"`
+	RSVPs              []EventRSVP `json:"rsvps,omitempty"`
 	CreatedAt          time.Time   `json:"created_at"`
 	UpdatedAt          time.Time   `json:"updated_at"`
 }
@@ -277,7 +279,7 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 		SELECT ` + eventSelectColumns + `
 		FROM events e
 		JOIN calendars c ON c.id = e.calendar_id
-		WHERE (e.owner_id = $1 OR COALESCE(e.visibility, c.visibility) IN ('household_view', 'household_edit'))`
+		WHERE (e.owner_id = $1 OR COALESCE(e.visibility, c.visibility) IN ('household_view', 'household_edit') OR EXISTS (SELECT 1 FROM event_rsvps r WHERE r.event_id = e.id AND r.member_id = $1))`
 	args := []any{member.ID}
 	if rawCalIDs := strings.TrimSpace(r.URL.Query().Get("calendar_ids")); rawCalIDs != "" {
 		parts := strings.Split(rawCalIDs, ",")
@@ -359,7 +361,10 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 	for i := range events {
 		ptrs[i] = &events[i]
 	}
-	h.populateMemberNames(r.Context(), member, ptrs...)
+	if err := h.populateEventDetails(r.Context(), member, ptrs...); err != nil {
+		httpx.WriteError(w, http.StatusInternalServerError, "database error")
+		return
+	}
 
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"events": events})
 }
@@ -442,7 +447,10 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	h.populateMemberNames(r.Context(), member, &ev)
+	if err := h.populateEventDetails(r.Context(), member, &ev); err != nil {
+		httpx.WriteError(w, http.StatusInternalServerError, "database error")
+		return
+	}
 
 	httpx.WriteJSON(w, http.StatusCreated, map[string]any{"event": ev})
 }
@@ -481,11 +489,21 @@ func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if ev.OwnerID != member.ID && ev.Visibility == VisibilityPrivate {
-		httpx.WriteError(w, http.StatusForbidden, "forbidden")
-		return
+		invited, err := h.memberHasRSVP(r.Context(), ev.ID, member.ID)
+		if err != nil {
+			httpx.WriteError(w, http.StatusInternalServerError, "database error")
+			return
+		}
+		if !invited {
+			httpx.WriteError(w, http.StatusForbidden, "forbidden")
+			return
+		}
 	}
 
-	h.populateMemberNames(r.Context(), member, &ev)
+	if err := h.populateEventDetails(r.Context(), member, &ev); err != nil {
+		httpx.WriteError(w, http.StatusInternalServerError, "database error")
+		return
+	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"event": ev})
 }
 
@@ -571,7 +589,10 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 			updated.VisibilityOverride = &v
 			updated.Visibility = v
 		}
-		h.populateMemberNames(r.Context(), member, &updated)
+		if err := h.populateEventDetails(r.Context(), member, &updated); err != nil {
+			httpx.WriteError(w, http.StatusInternalServerError, "database error")
+			return
+		}
 		httpx.WriteJSON(w, http.StatusOK, map[string]any{"event": updated})
 		return
 	}
@@ -593,7 +614,10 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
-		h.populateMemberNames(r.Context(), member, &created)
+		if err := h.populateEventDetails(r.Context(), member, &created); err != nil {
+			httpx.WriteError(w, http.StatusInternalServerError, "database error")
+			return
+		}
 		httpx.WriteJSON(w, http.StatusOK, map[string]any{"event": created})
 		return
 	}
@@ -624,7 +648,10 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	h.populateMemberNames(r.Context(), member, &updated)
+	if err := h.populateEventDetails(r.Context(), member, &updated); err != nil {
+		httpx.WriteError(w, http.StatusInternalServerError, "database error")
+		return
+	}
 
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"event": updated})
 }

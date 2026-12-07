@@ -7,12 +7,15 @@ import {
   weekStartOffset,
 } from "../types/appearance";
 import {
+  BusyBlock,
   Calendar,
   CalendarEvent,
   CalendarInput,
   CalendarMember,
   CalendarMode,
+  EventRSVP,
   EventVisibility,
+  RSVPStatus,
   RecurrenceScope,
   VISIBILITY_BADGES,
   fetchJSON,
@@ -28,6 +31,7 @@ export type { Calendar, CalendarEvent, CalendarMember, CalendarMode, EventVisibi
 
 interface CalendarViewProps {
   currentMember: CalendarMember;
+  members?: CalendarMember[];
   initialDate?: Date;
   sidebarOpen?: boolean;
   appearance?: AppearanceProfile;
@@ -125,6 +129,7 @@ function eventSpansDay(ev: CalendarEvent, day: Date): boolean {
 
 export function CalendarView({
   currentMember,
+  members = [],
   initialDate,
   sidebarOpen = true,
   appearance = DEFAULT_APPEARANCE_PROFILE,
@@ -141,6 +146,9 @@ export function CalendarView({
   const [editingEvent, setEditingEvent] = useState<CalendarEvent | null>(null);
   const [inspectorDate, setInspectorDate] = useState<Date>(() => initialDate ?? new Date());
   const [inspectorRange, setInspectorRange] = useState<{ start: Date; end: Date } | null>(null);
+  const [availabilityOverlayOn, setAvailabilityOverlayOn] = useState(false);
+  const [selectedAvailabilityMemberIds, setSelectedAvailabilityMemberIds] = useState<Set<string>>(() => new Set());
+  const [busyBlocks, setBusyBlocks] = useState<BusyBlock[]>([]);
   const [secondaryTimezone, setSecondaryTimezone] = useState<string>(() => {
     try {
       return window.localStorage.getItem("ollin-calendar-secondary-tz") ?? "";
@@ -201,6 +209,57 @@ export function CalendarView({
   useEffect(() => {
     void loadEvents();
   }, [loadEvents]);
+
+  useEffect(() => {
+    if (!availabilityOverlayOn || selectedAvailabilityMemberIds.size === 0) {
+      setBusyBlocks([]);
+      return;
+    }
+    let cancelled = false;
+    const params = new URLSearchParams({
+      start: range.start.toISOString(),
+      end: range.end.toISOString(),
+      member_ids: Array.from(selectedAvailabilityMemberIds).join(","),
+    });
+    void fetchJSON<{ busy: BusyBlock[] }>(`/api/availability?${params.toString()}`, undefined, "Failed to load availability")
+      .then((data) => {
+        if (!cancelled) {
+          setBusyBlocks(data.busy ?? []);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setBusyBlocks([]);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [availabilityOverlayOn, selectedAvailabilityMemberIds, range.start, range.end]);
+
+  function handleToggleAvailabilityOverlay() {
+    setAvailabilityOverlayOn((prev) => {
+      const next = !prev;
+      if (next && selectedAvailabilityMemberIds.size === 0) {
+        setSelectedAvailabilityMemberIds(
+          new Set(members.filter((m) => m.id !== currentMember.id).map((m) => m.id)),
+        );
+      }
+      return next;
+    });
+  }
+
+  function handleToggleAvailabilityMember(memberId: string) {
+    setSelectedAvailabilityMemberIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(memberId)) {
+        next.delete(memberId);
+      } else {
+        next.add(memberId);
+      }
+      return next;
+    });
+  }
 
   const visibleEvents = useMemo(
     () =>
@@ -300,6 +359,54 @@ export function CalendarView({
     const qs = params.toString();
     const url = qs ? `/api/events/${id}?${qs}` : `/api/events/${id}`;
     await fetchJSON(url, { method: "DELETE" }, "Failed to delete event");
+    await loadEvents();
+  }
+
+  async function handleInviteMember(eventId: string, memberId: string) {
+    const data = await fetchJSON<{ rsvps: EventRSVP[] }>(
+      `/api/events/${eventId}/rsvps`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ member_ids: [memberId] }),
+      },
+      "Failed to invite member",
+    );
+    setEditingEvent((prev) => (prev && prev.id === eventId ? { ...prev, rsvps: data.rsvps } : prev));
+    await loadEvents();
+  }
+
+  async function handleUninviteMember(eventId: string, memberId: string) {
+    await fetchJSON(`/api/events/${eventId}/rsvps/${memberId}`, { method: "DELETE" }, "Failed to remove invite");
+    setEditingEvent((prev) =>
+      prev && prev.id === eventId
+        ? { ...prev, rsvps: (prev.rsvps ?? []).filter((r) => r.member_id !== memberId) }
+        : prev,
+    );
+    await loadEvents();
+  }
+
+  async function handleUpdateRSVP(eventId: string, status: RSVPStatus) {
+    await fetchJSON(
+      `/api/events/${eventId}/rsvp`,
+      {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status }),
+      },
+      "Failed to update RSVP",
+    );
+    setEditingEvent((prev) =>
+      prev && prev.id === eventId
+        ? {
+            ...prev,
+            rsvp_status: status,
+            rsvps: (prev.rsvps ?? []).map((r) =>
+              r.member_id === currentMember.id ? { ...r, status } : r,
+            ),
+          }
+        : prev,
+    );
     await loadEvents();
   }
 
@@ -452,6 +559,7 @@ export function CalendarView({
       {sidebarOpen && (
         <CalendarSidebar
           currentMemberId={currentMember.id}
+          members={members}
           anchorDate={anchorDate}
           onSelectDate={(d) => setAnchorDate(d)}
           weekStartDay={appearance.week_start_day}
@@ -462,6 +570,10 @@ export function CalendarView({
           onUpdateCalendar={handleUpdateCalendar}
           onDeleteCalendar={handleDeleteCalendar}
           onReorderCalendars={handleReorderCalendars}
+          availabilityOverlayOn={availabilityOverlayOn}
+          selectedAvailabilityMemberIds={selectedAvailabilityMemberIds}
+          onToggleAvailabilityOverlay={handleToggleAvailabilityOverlay}
+          onToggleAvailabilityMember={handleToggleAvailabilityMember}
         />
       )}
 
@@ -553,6 +665,7 @@ export function CalendarView({
             mode={mode}
             days={range.days}
             events={visibleEvents}
+            busyBlocks={availabilityOverlayOn ? busyBlocks : []}
             currentMember={currentMember}
             appearance={appearance}
             secondaryTimezone={secondaryTimezone}
@@ -621,7 +734,9 @@ export function CalendarView({
                             openEditInspector(ev);
                           }}
                           style={accent ? { borderLeftColor: accent, borderLeftWidth: "3px" } : undefined}
-                          className={`w-full text-left text-xs px-1.5 py-0.5 rounded truncate block ${VISIBILITY_BADGES[ev.visibility]}`}
+                          className={`w-full text-left text-xs px-1.5 py-0.5 rounded truncate block ${VISIBILITY_BADGES[ev.visibility]} ${
+                            ev.rsvp_status === "declined" ? "opacity-60 line-through" : ""
+                          }`}
                         >
                           <span className="font-medium">{ev.title}</span>
                         </button>
@@ -640,6 +755,7 @@ export function CalendarView({
         open={inspectorOpen}
         onClose={() => setInspectorOpen(false)}
         currentMember={currentMember}
+        members={members}
         calendars={calendars}
         editingEvent={editingEvent}
         initialDate={inspectorDate}
@@ -647,6 +763,9 @@ export function CalendarView({
         initialEnd={inspectorRange?.end ?? null}
         onSave={handleSaveEvent}
         onDelete={handleDeleteEvent}
+        onInviteMember={handleInviteMember}
+        onUninviteMember={handleUninviteMember}
+        onUpdateRSVP={handleUpdateRSVP}
       />
     </div>
   );

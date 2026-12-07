@@ -67,6 +67,12 @@ func New(pool *pgxpool.Pool, coreClient *core.Client) http.Handler {
 	mux.HandleFunc("GET /api/events/{id}", calendarHandler.Get)
 	mux.HandleFunc("PUT /api/events/{id}", calendarHandler.Update)
 	mux.HandleFunc("DELETE /api/events/{id}", calendarHandler.Delete)
+	mux.HandleFunc("POST /api/events/{id}/rsvps", calendarHandler.InviteMembers)
+	mux.HandleFunc("DELETE /api/events/{id}/rsvps/{memberId}", calendarHandler.UninviteMember)
+	mux.HandleFunc("PUT /api/events/{id}/rsvp", calendarHandler.UpdateRSVP)
+
+	// Household Free/Busy Availability API
+	mux.HandleFunc("GET /api/availability", calendarHandler.Availability)
 
 	// Appearance Profile API
 	mux.HandleFunc("GET /api/appearance", calendarHandler.GetAppearance)

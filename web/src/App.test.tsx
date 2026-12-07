@@ -839,6 +839,215 @@ describe("Ollin Calendar App", () => {
     expect(new Date(resizeBody.end_at).getMinutes()).toBe(30);
   });
 
+  it("supports inviting Household Members, updating RSVPs, and respecting show_declined_events", async () => {
+    const today = new Date();
+    const start1 = new Date(today.getFullYear(), today.getMonth(), today.getDate(), 10, 0, 0, 0).toISOString();
+    const end1 = new Date(today.getFullYear(), today.getMonth(), today.getDate(), 11, 0, 0, 0).toISOString();
+    const start2 = new Date(today.getFullYear(), today.getMonth(), today.getDate(), 14, 0, 0, 0).toISOString();
+    const end2 = new Date(today.getFullYear(), today.getMonth(), today.getDate(), 15, 0, 0, 0).toISOString();
+
+    let appearance = {
+      member_id: alice.id,
+      theme: "chrono-editorial",
+      accent_color: "",
+      density: "comfortable",
+      clock_format: "12h",
+      week_start_day: "sunday",
+      working_hours_start: "09:00",
+      working_hours_end: "17:00",
+      dim_weekends: true,
+      show_declined_events: true,
+    };
+
+    const events: Array<Record<string, unknown>> = [
+      {
+        id: "evt-own",
+        calendar_id: "cal-1",
+        owner_id: alice.id,
+        owner_name: "alice",
+        title: "Private Planning",
+        description: "",
+        start_at: start1,
+        end_at: end1,
+        all_day: false,
+        timezone: "UTC",
+        visibility: "private",
+        rrule: "",
+        rsvps: [],
+        created_at: start1,
+        updated_at: start1,
+      },
+      {
+        id: "evt-inv",
+        calendar_id: "cal-bob",
+        owner_id: bob.id,
+        owner_name: "bob",
+        title: "Bob's Invite",
+        description: "Come over",
+        start_at: start2,
+        end_at: end2,
+        all_day: false,
+        timezone: "UTC",
+        visibility: "private",
+        rrule: "",
+        rsvp_status: "pending",
+        rsvps: [{ event_id: "evt-inv", member_id: alice.id, member_name: "alice", status: "pending", invited_by: bob.id }],
+        created_at: start2,
+        updated_at: start2,
+      },
+    ];
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+
+      if (url === "/api/me") return new Response(JSON.stringify({ member: alice }), { status: 200 });
+      if (url === "/api/members") return new Response(JSON.stringify({ members: [alice, bob] }), { status: 200 });
+      if (url === "/api/appearance" && method === "GET") return new Response(JSON.stringify({ appearance }), { status: 200 });
+      if (url === "/api/appearance" && method === "PUT") {
+        appearance = { ...appearance, ...JSON.parse(String(init?.body ?? "{}")) };
+        return new Response(JSON.stringify({ appearance }), { status: 200 });
+      }
+      if (url === "/api/calendars" && method === "GET") {
+        return new Response(
+          JSON.stringify({
+            calendars: [
+              { id: "cal-1", owner_id: alice.id, owner_name: "alice", name: "Personal", color: "#1d4ed8", visibility: "private", sort_order: 0, is_visible: true },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.startsWith("/api/events?") && method === "GET") {
+        return new Response(JSON.stringify({ events }), { status: 200 });
+      }
+      if (url === "/api/events/evt-own/rsvps" && method === "POST") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { member_ids: string[] };
+        const rsvps = body.member_ids.map((id) => ({
+          event_id: "evt-own",
+          member_id: id,
+          member_name: id === bob.id ? "bob" : "alice",
+          status: "pending",
+          invited_by: alice.id,
+        }));
+        events[0] = { ...events[0], rsvps };
+        return new Response(JSON.stringify({ rsvps }), { status: 200 });
+      }
+      if (url === "/api/events/evt-inv/rsvp" && method === "PUT") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { status: string };
+        events[1] = {
+          ...events[1],
+          rsvp_status: body.status,
+          rsvps: [{ event_id: "evt-inv", member_id: alice.id, member_name: "alice", status: body.status, invited_by: bob.id }],
+        };
+        return new Response(JSON.stringify({ rsvp: { event_id: "evt-inv", member_id: alice.id, status: body.status } }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ error: "not found" }), { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    expect(await screen.findByText("Private Planning")).toBeInTheDocument();
+    expect(screen.getByText("Bob's Invite")).toBeInTheDocument();
+
+    // 1. Open Alice's private event and invite Bob.
+    await user.click(screen.getByText("Private Planning"));
+    await user.click(await screen.findByRole("checkbox", { name: "Invite bob" }));
+
+    await waitFor(() => {
+      const inviteCall = fetchMock.mock.calls.find(([url, init]) => url === "/api/events/evt-own/rsvps" && init?.method === "POST");
+      expect(inviteCall).toBeDefined();
+    });
+    expect(await screen.findByText("Pending")).toBeInTheDocument();
+
+    // Close inspector and open Bob's Invite to RSVP Declined.
+    await user.click(screen.getAllByRole("button", { name: "Close" })[0]);
+    await user.click(screen.getByText("Bob's Invite"));
+    await user.click(await screen.findByRole("button", { name: "Declined" }));
+
+    await waitFor(() => {
+      const rsvpCall = fetchMock.mock.calls.find(([url, init]) => url === "/api/events/evt-inv/rsvp" && init?.method === "PUT");
+      expect(rsvpCall).toBeDefined();
+    });
+    await user.click(screen.getAllByRole("button", { name: "Close" })[0]);
+
+    // Declined event is still shown while show_declined_events is true.
+    expect(screen.getByText("Bob's Invite")).toBeInTheDocument();
+
+    // Turn off show_declined_events in Appearance Studio -> Bob's Invite disappears.
+    await user.click(screen.getByRole("button", { name: "Appearance" }));
+    await user.click(await screen.findByLabelText("Show declined events"));
+
+    await waitFor(() => {
+      expect(screen.queryByText("Bob's Invite")).not.toBeInTheDocument();
+    });
+  });
+
+  it("toggles anonymized Household Free/Busy availability overlay on time-grid views", async () => {
+    const today = new Date();
+    const busyStart = new Date(today.getFullYear(), today.getMonth(), today.getDate(), 13, 0, 0, 0).toISOString();
+    const busyEnd = new Date(today.getFullYear(), today.getMonth(), today.getDate(), 14, 30, 0, 0).toISOString();
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+
+      if (url === "/api/me") return new Response(JSON.stringify({ member: alice }), { status: 200 });
+      if (url === "/api/members") return new Response(JSON.stringify({ members: [alice, bob] }), { status: 200 });
+      if (url === "/api/calendars" && method === "GET") {
+        return new Response(
+          JSON.stringify({
+            calendars: [
+              { id: "cal-1", owner_id: alice.id, owner_name: "alice", name: "Personal", color: "#1d4ed8", visibility: "private", sort_order: 0, is_visible: true },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.startsWith("/api/events?") && method === "GET") {
+        return new Response(JSON.stringify({ events: [] }), { status: 200 });
+      }
+      if (url.startsWith("/api/availability?") && method === "GET") {
+        return new Response(
+          JSON.stringify({
+            busy: [
+              {
+                member_id: bob.id,
+                member_name: "bob",
+                start_at: busyStart,
+                end_at: busyEnd,
+                all_day: false,
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ error: "not found" }), { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    expect(await screen.findByText("Ollin Calendar")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Day" }));
+
+    // Toggle availability overlay on in the sidebar.
+    await user.click(await screen.findByLabelText("Availability overlay"));
+
+    expect(await screen.findByText("Busy · bob")).toBeInTheDocument();
+    expect(screen.getByTestId("busy-block")).toBeInTheDocument();
+
+    // Toggle availability overlay off -> busy block disappears.
+    await user.click(screen.getByLabelText("Availability overlay"));
+    await waitFor(() => {
+      expect(screen.queryByTestId("busy-block")).not.toBeInTheDocument();
+    });
+  });
+
   it("supports custom RFC 5545 RRULE builder and recurring edit/delete scope prompt", async () => {
     const today = new Date();
     const startISO = new Date(today.getFullYear(), today.getMonth(), today.getDate(), 9, 0, 0, 0).toISOString();

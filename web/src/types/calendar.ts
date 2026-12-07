@@ -1,6 +1,25 @@
 export type EventVisibility = "private" | "household_view" | "household_edit";
 export type RecurrenceScope = "this_event" | "this_and_following" | "all_events";
 export type CalendarMode = "day" | "3day" | "work_week" | "week" | "month" | "agenda" | "year";
+export type RSVPStatus = "pending" | "going" | "maybe" | "declined";
+
+export interface EventRSVP {
+  event_id: string;
+  member_id: string;
+  member_name?: string;
+  status: RSVPStatus;
+  invited_by: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface BusyBlock {
+  member_id: string;
+  member_name?: string;
+  start_at: string;
+  end_at: string;
+  all_day: boolean;
+}
 
 export interface Calendar {
   id: string;
@@ -43,7 +62,8 @@ export interface CalendarEvent {
   is_exception?: boolean;
   all_day: boolean;
   timezone: string;
-  rsvp_status?: "pending" | "going" | "maybe" | "declined";
+  rsvp_status?: RSVPStatus;
+  rsvps?: EventRSVP[];
   visibility: EventVisibility;
   visibility_override?: EventVisibility | null;
   rrule?: string;
@@ -75,6 +95,13 @@ export const RRULE_FREQ_LABELS: Record<"" | "DAILY" | "WEEKLY" | "MONTHLY" | "YE
   WEEKLY: "Weekly",
   MONTHLY: "Monthly",
   YEARLY: "Yearly",
+};
+
+export const RSVP_LABELS: Record<RSVPStatus, string> = {
+  pending: "Pending",
+  going: "Going",
+  maybe: "Maybe",
+  declined: "Declined",
 };
 
 export const CALENDAR_PALETTE = [

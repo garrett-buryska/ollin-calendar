@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AppearanceProfile, ClockFormat } from "../types/appearance";
-import { CalendarEvent, CalendarMember, CalendarMode, VISIBILITY_BADGES } from "../types/calendar";
+import { BusyBlock, CalendarEvent, CalendarMember, CalendarMode, VISIBILITY_BADGES } from "../types/calendar";
 import { pad2, toLocalDateInput, formatEventTimeRange } from "../utils/date";
 
 const HOUR_HEIGHT = 48;
@@ -23,6 +23,7 @@ interface TimeGridViewProps {
   mode: Extract<CalendarMode, "day" | "3day" | "work_week" | "week">;
   days: Date[];
   events: CalendarEvent[];
+  busyBlocks?: BusyBlock[];
   currentMember: CalendarMember;
   appearance: AppearanceProfile;
   secondaryTimezone: string;
@@ -121,6 +122,7 @@ export function TimeGridView({
   mode,
   days,
   events,
+  busyBlocks = [],
   currentMember,
   appearance,
   secondaryTimezone,
@@ -161,7 +163,20 @@ export function TimeGridView({
     return days.map((day) => events.filter((ev) => allDaySpansDay(ev, day)));
   }, [days, events]);
 
-  const hasAllDayEvents = allDayEventsByDay.some((list) => list.length > 0);
+  const allDayBusyByDay = useMemo(() => {
+    return days.map((day) => {
+      const dayUTC = `${day.getFullYear()}-${pad2(day.getMonth() + 1)}-${pad2(day.getDate())}`;
+      return busyBlocks.filter((b) => {
+        if (!b.all_day) return false;
+        const startUTC = b.start_at.slice(0, 10);
+        const endUTC = b.end_at.slice(0, 10);
+        return dayUTC >= startUTC && dayUTC <= endUTC;
+      });
+    });
+  }, [days, busyBlocks]);
+
+  const hasAllDayEvents =
+    allDayEventsByDay.some((list) => list.length > 0) || allDayBusyByDay.some((list) => list.length > 0);
 
   function updateDrag(next: DragState | null) {
     dragRef.current = next;
@@ -335,6 +350,15 @@ export function TimeGridView({
                     </button>
                   );
                 })}
+                {allDayBusyByDay[idx].map((block, bIdx) => (
+                  <div
+                    key={`${block.member_id}-${block.start_at}-${bIdx}`}
+                    data-testid="busy-block"
+                    className="w-full text-left text-[10px] font-medium px-1.5 py-0.5 rounded truncate text-[var(--text-secondary)] bg-stone-500/15 border border-dashed border-stone-400/70"
+                  >
+                    Busy · {block.member_name || "Household"}
+                  </div>
+                ))}
               </div>
             ))}
           </div>
@@ -447,6 +471,28 @@ export function TimeGridView({
                       className="absolute inset-x-1 z-10 rounded-md bg-[var(--accent)]/20 border border-[var(--accent)] pointer-events-none"
                     />
                   )}
+
+                  {/* Anonymized Household Free/Busy overlay blocks */}
+                  {busyBlocks
+                    .filter((b) => !b.all_day && toLocalDateInput(new Date(b.start_at)) === key)
+                    .map((block, idx) => {
+                      const bStart = new Date(block.start_at);
+                      const bEnd = new Date(block.end_at);
+                      const startMin = bStart.getHours() * 60 + bStart.getMinutes();
+                      const durationMin = Math.max(15, Math.round((bEnd.getTime() - bStart.getTime()) / 60_000));
+                      const topPx = (startMin / 60) * HOUR_HEIGHT;
+                      const heightPx = Math.max(18, (durationMin / 60) * HOUR_HEIGHT);
+                      return (
+                        <div
+                          key={`${block.member_id}-${block.start_at}-${idx}`}
+                          data-testid="busy-block"
+                          style={{ top: `${topPx}px`, height: `${heightPx}px` }}
+                          className="absolute inset-x-1 z-[5] rounded-md px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)] bg-stone-500/15 border border-dashed border-stone-400/70 pointer-events-none truncate"
+                        >
+                          Busy · {block.member_name || "Household"}
+                        </div>
+                      );
+                    })}
 
                   {/* Timed Events */}
                   {dayTimedEvents.map((ev) => {
