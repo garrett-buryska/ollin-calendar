@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 interface MiniMonthProps {
   anchorDate: Date;
@@ -7,6 +7,10 @@ interface MiniMonthProps {
 
 export function MiniMonth({ anchorDate, onSelectDate }: MiniMonthProps) {
   const [viewMonth, setViewMonth] = useState(() => new Date(anchorDate.getFullYear(), anchorDate.getMonth(), 1));
+
+  useEffect(() => {
+    setViewMonth(new Date(anchorDate.getFullYear(), anchorDate.getMonth(), 1));
+  }, [anchorDate]);
 
   const cells = useMemo(() => {
     const first = new Date(viewMonth.getFullYear(), viewMonth.getMonth(), 1);

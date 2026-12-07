@@ -2,6 +2,7 @@ import { FormEvent, useState } from "react";
 import {
   CALENDAR_PALETTE,
   Calendar,
+  CalendarInput,
   EventVisibility,
   VISIBILITY_LABELS,
 } from "../types/calendar";
@@ -14,10 +15,40 @@ interface CalendarSidebarProps {
   calendars: Calendar[];
   hiddenCalendarIds: Set<string>;
   onToggleCalendar: (cal: Calendar) => void;
-  onCreateCalendar: (input: { name: string; color: string; visibility: EventVisibility }) => Promise<void>;
-  onUpdateCalendar: (id: string, input: { name: string; color: string; visibility: EventVisibility }) => Promise<void>;
+  onCreateCalendar: (input: CalendarInput) => Promise<void>;
+  onUpdateCalendar: (id: string, input: CalendarInput) => Promise<void>;
   onDeleteCalendar: (id: string) => Promise<void>;
   onReorderCalendars: (calendarIds: string[]) => Promise<void>;
+}
+
+function CalendarToggleLabel({
+  cal,
+  visible,
+  showOwner,
+  onToggle,
+}: {
+  cal: Calendar;
+  visible: boolean;
+  showOwner?: boolean;
+  onToggle: (cal: Calendar) => void;
+}) {
+  return (
+    <label className="flex items-center gap-2 text-xs text-[var(--text-primary)] cursor-pointer min-w-0 flex-1">
+      <input
+        type="checkbox"
+        aria-label={`Toggle ${cal.name}`}
+        checked={visible}
+        onChange={() => onToggle(cal)}
+        className="rounded border-stone-300"
+        style={{ accentColor: cal.color }}
+      />
+      <span className="h-2.5 w-2.5 rounded-full shrink-0" style={{ backgroundColor: cal.color }} />
+      <span className="truncate">{cal.name}</span>
+      {showOwner && cal.owner_name && (
+        <span className="text-[10px] text-[var(--text-muted)] shrink-0">· {cal.owner_name}</span>
+      )}
+    </label>
+  );
 }
 
 export function CalendarSidebar({
@@ -109,7 +140,7 @@ export function CalendarSidebar({
   return (
     <aside
       aria-label="Calendar sidebar"
-      className="w-64 shrink-0 border-r border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 flex flex-col gap-6"
+      className="fixed inset-y-0 left-0 top-[53px] z-20 md:static md:z-auto w-64 shrink-0 border-r border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 flex flex-col gap-6 shadow-lg md:shadow-none overflow-y-auto"
     >
       <MiniMonth anchorDate={anchorDate} onSelectDate={onSelectDate} />
 
@@ -225,21 +256,7 @@ export function CalendarSidebar({
                 key={cal.id}
                 className="group flex items-center justify-between gap-1.5 px-1.5 py-1 rounded-md hover:bg-[var(--bg-elevated)]"
               >
-                <label className="flex items-center gap-2 text-xs text-[var(--text-primary)] cursor-pointer min-w-0 flex-1">
-                  <input
-                    type="checkbox"
-                    aria-label={`Toggle ${cal.name}`}
-                    checked={visible}
-                    onChange={() => onToggleCalendar(cal)}
-                    className="rounded border-stone-300"
-                    style={{ accentColor: cal.color }}
-                  />
-                  <span
-                    className="h-2.5 w-2.5 rounded-full shrink-0"
-                    style={{ backgroundColor: cal.color }}
-                  />
-                  <span className="truncate">{cal.name}</span>
-                </label>
+                <CalendarToggleLabel cal={cal} visible={visible} onToggle={onToggleCalendar} />
                 <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
                   {idx > 0 && (
                     <button
@@ -288,26 +305,7 @@ export function CalendarSidebar({
                     key={cal.id}
                     className="flex items-center gap-2 px-1.5 py-1 rounded-md hover:bg-[var(--bg-elevated)]"
                   >
-                    <label className="flex items-center gap-2 text-xs text-[var(--text-primary)] cursor-pointer min-w-0 flex-1">
-                      <input
-                        type="checkbox"
-                        aria-label={`Toggle ${cal.name}`}
-                        checked={visible}
-                        onChange={() => onToggleCalendar(cal)}
-                        className="rounded border-stone-300"
-                        style={{ accentColor: cal.color }}
-                      />
-                      <span
-                        className="h-2.5 w-2.5 rounded-full shrink-0"
-                        style={{ backgroundColor: cal.color }}
-                      />
-                      <span className="truncate">{cal.name}</span>
-                      {cal.owner_name && (
-                        <span className="text-[10px] text-[var(--text-muted)] shrink-0">
-                          · {cal.owner_name}
-                        </span>
-                      )}
-                    </label>
+                    <CalendarToggleLabel cal={cal} visible={visible} showOwner onToggle={onToggleCalendar} />
                   </li>
                 );
               })}

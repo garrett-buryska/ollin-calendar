@@ -13,7 +13,6 @@ import (
 	"github.com/garrett-buryska/ollin-calendar/internal/httpx"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const defaultCalendarColor = "#1d4ed8"
@@ -392,6 +391,3 @@ func (h *Handler) DeleteCalendar(w http.ResponseWriter, r *http.Request) {
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"deleted": true})
 }
-
-// Keep pgxpool import used if needed across package.
-var _ *pgxpool.Pool

@@ -337,6 +337,39 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"events": events})
 }
 
+func (h *Handler) requireWritableCalendar(w http.ResponseWriter, r *http.Request, member auth.Member, calendarID string) (Calendar, bool) {
+	cal, ok := h.loadCalendarByID(w, r, calendarID)
+	if !ok {
+		return Calendar{}, false
+	}
+	if cal.OwnerID != member.ID && cal.Visibility != VisibilityHouseholdEdit {
+		httpx.WriteError(w, http.StatusForbidden, "forbidden")
+		return Calendar{}, false
+	}
+	return cal, true
+}
+
+func resolveVisibilityOverride(req eventInput, baselineVisibility Visibility, existingOverride *Visibility) (override *string, changed bool) {
+	if existingOverride != nil {
+		s := string(*existingOverride)
+		override = &s
+	}
+	if req.VisibilityOverride.Set {
+		if req.VisibilityOverride.Value == nil {
+			changed = override != nil
+			return nil, changed
+		}
+		s := string(*req.VisibilityOverride.Value)
+		changed = override == nil || *override != s
+		return &s, changed
+	}
+	if req.Visibility != "" && req.Visibility != baselineVisibility {
+		s := string(req.Visibility)
+		return &s, true
+	}
+	return override, false
+}
+
 // Create handles POST /api/events.
 func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 	member, ok := auth.RequireAuthenticated(w, r)
@@ -359,26 +392,13 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		var ok bool
-		cal, ok = h.loadCalendarByID(w, r, req.CalendarID)
+		cal, ok = h.requireWritableCalendar(w, r, member, req.CalendarID)
 		if !ok {
-			return
-		}
-		if cal.OwnerID != member.ID && cal.Visibility != VisibilityHouseholdEdit {
-			httpx.WriteError(w, http.StatusForbidden, "forbidden")
 			return
 		}
 	}
 
-	var visOverride *string
-	if req.VisibilityOverride.Set {
-		if req.VisibilityOverride.Value != nil {
-			s := string(*req.VisibilityOverride.Value)
-			visOverride = &s
-		}
-	} else if req.Visibility != "" && req.Visibility != cal.Visibility {
-		s := string(req.Visibility)
-		visOverride = &s
-	}
+	visOverride, _ := resolveVisibilityOverride(req, cal.Visibility, nil)
 
 	var id string
 	err := h.pool.QueryRow(r.Context(), `
@@ -471,42 +491,14 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteError(w, http.StatusForbidden, "only the owner can move an event to another calendar")
 			return
 		}
-		targetCal, ok := h.loadCalendarByID(w, r, req.CalendarID)
+		targetCal, ok := h.requireWritableCalendar(w, r, member, req.CalendarID)
 		if !ok {
-			return
-		}
-		if targetCal.OwnerID != member.ID && targetCal.Visibility != VisibilityHouseholdEdit {
-			httpx.WriteError(w, http.StatusForbidden, "forbidden")
 			return
 		}
 		targetCalID = targetCal.ID
 	}
 
-	var visOverride *string
-	if existing.VisibilityOverride != nil {
-		s := string(*existing.VisibilityOverride)
-		visOverride = &s
-	}
-
-	visibilityChanged := false
-	if req.VisibilityOverride.Set {
-		if req.VisibilityOverride.Value == nil {
-			if visOverride != nil {
-				visibilityChanged = true
-			}
-			visOverride = nil
-		} else {
-			s := string(*req.VisibilityOverride.Value)
-			if visOverride == nil || *visOverride != s {
-				visibilityChanged = true
-			}
-			visOverride = &s
-		}
-	} else if req.Visibility != "" && req.Visibility != existing.Visibility {
-		visibilityChanged = true
-		s := string(req.Visibility)
-		visOverride = &s
-	}
+	visOverride, visibilityChanged := resolveVisibilityOverride(req, existing.Visibility, existing.VisibilityOverride)
 
 	if existing.OwnerID != member.ID && visibilityChanged {
 		httpx.WriteError(w, http.StatusForbidden, "only the owner can change visibility")

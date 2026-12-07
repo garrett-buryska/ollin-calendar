@@ -8,6 +8,7 @@ import {
   RecurrenceRule,
   VISIBILITY_LABELS,
 } from "../types/calendar";
+import { toLocalDateInput, toLocalDateTimeInput, toUTCDateInput } from "../utils/date";
 
 interface EventInspectorProps {
   open: boolean;
@@ -38,22 +39,6 @@ function getLocalTimezone(): string {
   } catch {
     return "UTC";
   }
-}
-
-function pad2(n: number): string {
-  return String(n).padStart(2, "0");
-}
-
-function toLocalDateInput(d: Date): string {
-  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
-}
-
-function toUTCDateInput(d: Date): string {
-  return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}`;
-}
-
-function toLocalDateTimeInput(d: Date): string {
-  return `${toLocalDateInput(d)}T${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 }
 
 export function EventInspector({

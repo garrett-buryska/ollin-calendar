@@ -15,6 +15,12 @@ export interface Calendar {
   updated_at?: string;
 }
 
+export interface CalendarInput {
+  name: string;
+  color: string;
+  visibility: EventVisibility;
+}
+
 export interface CalendarEvent {
   id: string;
   calendar_id?: string;

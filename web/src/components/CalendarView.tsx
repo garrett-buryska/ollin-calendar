@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Calendar,
   CalendarEvent,
+  CalendarInput,
   CalendarMember,
   CalendarMode,
   EventVisibility,
@@ -10,6 +11,7 @@ import {
   VISIBILITY_LABELS,
   fetchJSON,
 } from "../types/calendar";
+import { pad2, toLocalDateInput } from "../utils/date";
 import { CalendarSidebar } from "./CalendarSidebar";
 import { EventInspector } from "./EventInspector";
 
@@ -19,14 +21,6 @@ interface CalendarViewProps {
   currentMember: CalendarMember;
   initialDate?: Date;
   sidebarOpen?: boolean;
-}
-
-function pad2(n: number): string {
-  return String(n).padStart(2, "0");
-}
-
-function toLocalDateInput(d: Date): string {
-  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
 }
 
 function dateKey(d: Date): string {
@@ -213,7 +207,7 @@ export function CalendarView({ currentMember, initialDate, sidebarOpen = true }:
     }
   }
 
-  async function handleCreateCalendar(input: { name: string; color: string; visibility: EventVisibility }) {
+  async function handleCreateCalendar(input: CalendarInput) {
     const data = await fetchJSON<{ calendar: Calendar }>(
       "/api/calendars",
       {
@@ -226,7 +220,7 @@ export function CalendarView({ currentMember, initialDate, sidebarOpen = true }:
     setCalendars((prev) => [...prev, data.calendar]);
   }
 
-  async function handleUpdateCalendar(id: string, input: { name: string; color: string; visibility: EventVisibility }) {
+  async function handleUpdateCalendar(id: string, input: CalendarInput) {
     const data = await fetchJSON<{ calendar: Calendar }>(
       `/api/calendars/${id}`,
       {
